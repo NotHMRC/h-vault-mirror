@@ -27,7 +27,7 @@ x-casaos:
   author: NotHMRC
   developer: NotHMRC
   category: Utilities
-  icon: https://codeberg.org/NotHMRC/h-vault-mirror/raw/branch/main/app/static/logo.png
+  icon: https://raw.githubusercontent.com/NotHMRC/h-vault-mirror/main/app/static/logo.png
   tagline:
     en_us: Help keep HTC's phone kernel sources and tools online
   description:

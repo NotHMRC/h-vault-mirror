@@ -1,6 +1,6 @@
 #!/bin/sh
 # Removes h-vault-mirror: the service, the container, its image and the program. Asks before deleting the downloads.
-#   curl -fsSL https://codeberg.org/NotHMRC/h-vault-mirror/raw/branch/main/uninstall.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/NotHMRC/h-vault-mirror/main/uninstall.sh | sh
 # Podman itself stays installed.
 set -eu
 

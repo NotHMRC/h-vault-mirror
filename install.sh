@@ -1,6 +1,6 @@
 #!/bin/sh
 # h-vault-mirror installer. Run it again any time to update; your downloaded files are kept.
-#   curl -fsSL https://codeberg.org/NotHMRC/h-vault-mirror/raw/branch/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/NotHMRC/h-vault-mirror/main/install.sh | sh
 # Needs Linux with systemd. Uses podman (it offers to install it). Remove it all with uninstall.sh.
 # Where the files go is picked on the setup page (the default is /srv/h-vault-mirror; HVM_DATA_DIR=/path changes the
 # default folder for the first install). The mirror only ever sees its own folder on the drive picked; a small host helper
@@ -14,7 +14,7 @@
 set -eu
 UPDATING=
 
-REPO_TARBALL="https://codeberg.org/NotHMRC/h-vault-mirror/archive/main.tar.gz"
+REPO_TARBALL="https://github.com/NotHMRC/h-vault-mirror/archive/refs/heads/main.tar.gz"
 APP_DIR=/opt/h-vault-mirror
 NAME=h-vault-mirror
 IMAGE=localhost/h-vault-mirror
@@ -103,8 +103,9 @@ if [ -n "${HVM_SOURCE:-}" ]; then
 	cp -r "$HVM_SOURCE"/. "$tmp/src"        # for testing a local copy
 else
 	say "Downloading h-vault-mirror"
-	curl -fsSL "$REPO_TARBALL" | tar -xz -C "$tmp"
-	mv "$tmp/h-vault-mirror" "$tmp/src"
+	mkdir "$tmp/dl"
+	curl -fsSL "$REPO_TARBALL" | tar -xz -C "$tmp/dl"
+	mv "$tmp"/dl/* "$tmp/src"          # GitHub names the folder h-vault-mirror-main
 fi
 $SUDO rm -rf "$APP_DIR/src"
 $SUDO cp -r "$tmp/src" "$APP_DIR/src"

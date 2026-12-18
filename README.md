@@ -39,7 +39,7 @@ screen or keyboard needed. Not yet tried on a real Zero: reports welcome.
 On a Raspberry Pi or any Linux computer with systemd:
 
 ```sh
-curl -fsSL https://codeberg.org/NotHMRC/h-vault-mirror/raw/branch/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/NotHMRC/h-vault-mirror/main/install.sh | sh
 ```
 
 It installs [Podman](https://podman.io) if you don't have it (it asks first), and prints an address like
@@ -101,7 +101,7 @@ SHA-256) comes the same way, and every downloaded file is checked against it bef
 ## Uninstall
 
 ```sh
-curl -fsSL https://codeberg.org/NotHMRC/h-vault-mirror/raw/branch/main/uninstall.sh | sh
+curl -fsSL https://raw.githubusercontent.com/NotHMRC/h-vault-mirror/main/uninstall.sh | sh
 ```
 
 It removes the service, the container and the program, and asks before deleting the downloaded files.

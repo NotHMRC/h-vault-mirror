@@ -1,0 +1,11 @@
+services:
+  h-vault-mirror:
+    image: ghcr.io/nothmrc/h-vault-mirror:latest
+    container_name: h-vault-mirror
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      HVM_LAN_PORT: "8450"
+      HVM_LAN_PROXY: "1"
+    volumes:
+      - ${APP_DATA_DIR}/data:/data

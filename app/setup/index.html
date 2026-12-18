@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Set up your H-VAULT mirror</title>
+<link rel="icon" href="/_hidden/logo.svg">
+<style>
+body{font:15px/1.5 system-ui,sans-serif;margin:0;background:#f6f8f3;color:#1f2a16}
+header{padding:18px 24px;background:#36551b;color:#f1f8ea}
+header h1{margin:0;font-size:20px}
+header p{margin:4px 0 0;font-size:14px;color:#c6e6a5}
+main{max-width:720px;margin:0 auto;padding:16px 24px 48px}
+section{background:#fff;border:1px solid #d3dccb;border-radius:8px;padding:16px 20px;margin:16px 0}
+h2{margin:0 0 10px;font-size:17px;color:#36551b}
+label.opt{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border-radius:6px;cursor:pointer}
+label.opt:hover{background:#eef5e6}
+label.opt small,.hint{display:block;color:#5b6652;font-size:13px}
+input[type=text],select{font:inherit;padding:7px 9px;border:1px solid #b9c6ad;border-radius:5px;width:100%;box-sizing:border-box;background:#fff;color:inherit}
+input[type=range]{width:100%}
+.field{margin:10px 0}
+.field b{display:block;font-size:14px;margin-bottom:4px}
+button{font:inherit;padding:9px 18px;border:0;border-radius:6px;background:#36551b;color:#f1f8ea;cursor:pointer}
+button.ghost{background:none;color:#36551b;border:1px solid #8cc751}
+button:disabled{opacity:.5;cursor:default}
+.err{color:#b3261e;font-weight:600;min-height:1.4em}
+.warn{background:#fff6dd;border:1px solid #e6c25a;border-radius:6px;padding:8px 10px;font-size:14px}
+.bar{height:12px;background:#e4eadf;border-radius:6px;overflow:hidden;margin:10px 0}
+.bar i{display:block;height:100%;width:0;background:#8cc751;transition:width .5s}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;margin:0}
+dt{color:#5b6652}
+dd{margin:0;word-break:break-all}
+table{border-collapse:collapse;width:100%;font-size:14px;margin-top:8px}
+td{padding:4px 6px;border-bottom:1px solid #e4eadf}
+[hidden]{display:none!important}
+.stepno{margin:16px 0 0;color:#5b6652;font-size:14px}
+.nav{display:flex;justify-content:space-between;gap:12px}
+#go{margin-left:auto}
+#review{margin:4px 0}
+textarea{font:13px/1.45 ui-monospace,monospace;width:100%;min-height:260px;box-sizing:border-box;padding:8px;border:1px solid #b9c6ad;border-radius:5px;background:#fff;color:inherit}
+.tabs{display:flex;gap:4px;margin:10px 0 0}
+.tabs button{background:none;color:#36551b;border:1px solid #b9c6ad;border-bottom:0;border-radius:6px 6px 0 0;padding:6px 14px}
+.tabs button[aria-selected=true]{background:#36551b;color:#f1f8ea;border-color:#36551b}
+#visual{min-height:260px;border:1px solid #b9c6ad;border-radius:0 5px 5px 5px;padding:4px 12px;background:#fff}
+#visual .tiptap{outline:none;min-height:240px}
+.tools{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0}
+.tools button{font-size:13px;padding:3px 9px;background:none;color:inherit;border:1px solid #b9c6ad}
+iframe{width:100%;height:480px;border:1px solid #d3dccb;border-radius:6px;background:#fff}
+code{background:#e4eadf;padding:1px 5px;border-radius:4px;font-size:13px}
+.code{font:600 22px ui-monospace,monospace;letter-spacing:2px;user-select:all}
+@media (prefers-color-scheme:dark){
+ body{background:#0f130c;color:#e4ecdc} header{background:#243812}
+ section{background:#161d11;border-color:#2f3a26} h2{color:#8cc751}
+ label.opt:hover{background:#243812} label.opt small,.hint,dt{color:#9aa58f}
+ input[type=text],select,textarea,#visual{background:#0f130c;border-color:#3d4a32} code{background:#20291a}
+ .tabs button{color:#8cc751;border-color:#3d4a32} .tabs button[aria-selected=true]{background:#8cc751;color:#1f3310}
+ button{background:#8cc751;color:#1f3310} button.ghost{background:none;color:#8cc751}
+ .bar{background:#20291a} td{border-color:#20291a} .warn{background:#2b2410;border-color:#6b5a1e}}
+</style>
+</head>
+<body>
+<header>
+ <h1>H-VAULT mirror</h1>
+ <p>This page only works from your local network.</p>
+</header>
+<main>
+ <p id="loading">Loading...</p>
+
+ <div id="quick" hidden>
+  <section>
+   <h2>Set up your mirror</h2>
+   <p>Recommended for most people:</p>
+   <dl id="quicklist"></dl>
+   <label class="opt"><input type="checkbox" id="qpublic" checked>
+    <span>Make it a public mirror, so anyone can download from it <small>Recommended: it helps keep HTCdev alive. You get a free address, with nothing to set up on your router. Have your own domain? Use Customise.</small></span></label>
+   <div id="qpubbox">
+    <div class="field"><b>Your free address</b><input type="text" id="qfree" maxlength="30" placeholder="yourname" autocomplete="off" spellcheck="false">
+     <span class="hint" id="qfreehint"></span></div>
+    <div class="field"><b>Mirror name</b><input type="text" id="qlabel" maxlength="40" placeholder="Example (Germany)"></div>
+   </div>
+   <p class="hint">You can change any of this later from this page.</p>
+  </section>
+  <p class="err" id="qerr"></p>
+  <div class="nav">
+   <button type="button" class="ghost" id="custom">Customise</button>
+   <button type="button" id="quickgo">Start</button>
+  </div>
+ </div>
+
+ <form id="setup" hidden novalidate>
+  <p class="stepno" id="stepno"></p>
+  <section class="step" data-step="keep">
+   <h2>What should this mirror keep?</h2>
+   <p class="hint" id="disk"></p>
+   <label class="opt"><input type="radio" name="what" value="auto" checked>
+    <span>Auto: whatever helps the network most (recommended) <small>You pick a size. It keeps the files that no mirror near you has (your country first, then your continent), and swaps them over time as other mirrors fill the gaps.</small></span></label>
+   <label class="opt"><input type="radio" name="what" value="everything">
+    <span>Everything <small id="s-everything"></small></span></label>
+   <label class="opt"><input type="radio" name="what" value="popular">
+    <span>The most popular phones first, up to a size you pick <small>Plus the website. Phones are ranked by how many people still use them.</small></span></label>
+   <div class="field" id="capbox">
+    <b>Up to <span id="capgb"></span> GB</b>
+    <input type="range" id="cap" min="5" step="5">
+    <span class="hint" id="capfiles"></span>
+   </div>
+   <label class="opt"><input type="radio" name="what" value="website">
+    <span>Only the website and bootloader tools <small id="s-website"></small></span></label>
+   <p class="warn" id="toobig" hidden>That's more than the free space on this box.</p>
+   <div id="fastbox">
+    <label class="opt"><input type="checkbox" id="fast">
+     <span>Fast mode copies <small>Also keep a recompressed .tar.zst copy of each source file (about a fifth smaller), so
+     people can download them faster. Off by default.</small></span></label>
+    <div class="field" id="fastspace" hidden>
+     <label class="opt"><input type="radio" name="fast_space" value="shared" checked>
+      <span>Count them in the size above <small>Same disk use, but only about half as many phones.</small></span></label>
+     <label class="opt"><input type="radio" name="fast_space" value="extra">
+      <span>Add them on top <small>Same phones, about four fifths more disk space for them.</small></span></label>
+    </div>
+   </div>
+   <h3>Where to keep the files</h3>
+   <div id="drives"></div>
+   <p class="hint">New drives appear within a minute.</p>
+   <h3>Download it from</h3>
+   <select id="source"><option value="auto">Automatic: the fastest mirror (speed test)</option></select>
+   <p><button type="button" class="ghost" id="test">Test the speeds now</button></p>
+   <table id="speeds" hidden></table>
+  </section>
+  <section class="step" data-step="public">
+   <h2>Make it a public mirror?</h2>
+   <label class="opt"><input type="radio" name="public" value="no">
+    <span>No, just for my network</span></label>
+   <label class="opt"><input type="radio" name="public" value="yes" checked>
+    <span>Yes, let anyone download from it <small>You need a domain name pointing at your network.</small></span></label>
+   <div id="pubbox" hidden>
+   <div class="field" id="domainbox"><b>Domain name</b><input type="text" id="domain" placeholder="mirror.example.com" autocomplete="off"></div>
+    <div class="field"><b>Mirror name</b><input type="text" id="label" maxlength="40" placeholder="Example (Germany)"></div>
+    <div class="field"><b>Short description (optional)</b><input type="text" id="description" maxlength="160"></div>
+    <b>How visitors reach it</b>
+    <label class="opt"><input type="radio" name="proxy" value="free" checked>
+     <span>A free address from the network (easiest) <small>No domain, no ports, no router changes: the network gives you hvm-<i>name</i>.toaster.quest once its owner accepts your mirror.</small></span></label>
+    <div class="field" id="freebox">
+     <b>Pick a name</b>
+     <input type="text" id="free_name" maxlength="30" placeholder="yourname" autocomplete="off" spellcheck="false">
+     <span class="hint" id="freehint"></span>
+    </div>
+    <label class="opt"><input type="radio" name="proxy" value="direct">
+     <span>Straight to this box <small>Forward ports 80 and 443 to this box. HTTPS is set up automatically. Behind Cloudflare's proxy (orange cloud)? Set SSL/TLS to "Full (strict)" there; "Flexible" makes pages redirect forever.</small></span></label>
+    <label class="opt"><input type="radio" name="proxy" value="proxy">
+     <span>Through my own reverse proxy <small>For when something here (Caddy, nginx, Traefik, a NAS's own proxy...) already uses ports 80 and 443. It handles HTTPS and forwards your domain to this mirror.</small></span></label>
+    <label class="opt"><input type="radio" name="proxy" value="tunnel">
+     <span>Through a Cloudflare Tunnel <small>No port forwarding at all: for when you can't open ports (shared or mobile internet, some ISPs, student halls). Needs a free Cloudflare account with your domain on it.</small></span></label>
+    <div class="field" id="tunnelbox" hidden>
+     <ol class="hint">
+      <li>In the Cloudflare dashboard, open Zero Trust, then Networks, then Tunnels, and create a tunnel (type Cloudflared). Name it anything.</li>
+      <li>On the install page, copy the long text after <code>--token</code> and paste it below. You can skip installing cloudflared: this mirror runs it.</li>
+      <li>Add a public hostname: your domain, service type HTTP, URL <code id="tunnelurl">localhost:8459</code>.</li>
+     </ol>
+     <b>Tunnel token</b>
+     <input type="password" id="tunnel_token" autocomplete="off" spellcheck="false">
+     <span class="hint" id="tunnelsaved" hidden>A token is saved. Leave this empty to keep it.</span>
+    </div>
+    <div class="field" id="proxybox" hidden>
+     <b>Port for your proxy to forward to</b>
+     <input type="text" id="proxy_port" inputmode="numeric" value="8460" maxlength="5">
+     <span class="hint" id="proxyhint"></span>
+    </div>
+   <p class="hint">When the first download finishes, a request to join goes to the network owner. Their server checks your mirror first; once they accept, every mirror lists yours within 30 minutes.</p>
+    <h3>Your XDA profile (optional)</h3>
+   <p class="hint">Verified mirrors show "operated by" your XDA name in the mirror list. Put this code anywhere on your XDA profile (About, Location or Signature) until your mirror is accepted:</p>
+    <p class="code" id="xdacode"></p>
+    <div class="field"><b>Your XDA profile link</b><input type="text" id="xda_url" placeholder="https://xdaforums.com/m/yourname.12345/" autocomplete="off"></div>
+    <div class="field"><b>Your XDA username, exactly as XDA shows it</b><input type="text" id="xda_name" maxlength="50" autocomplete="off"></div>
+   <p class="hint">No XDA account? Leave both empty.</p>
+   </div>
+  </section>
+  <section class="step" data-step="intro">
+   <h2>The page at the top of your mirror</h2>
+   <label class="opt"><input type="radio" name="intro" value="network" checked>
+    <span>Use the network's page <small>It follows the network's changes automatically.</small></span></label>
+   <label class="opt"><input type="radio" name="intro" value="own">
+    <span>Write my own</span></label>
+   <div id="ownbox" hidden>
+    <div class="tabs" role="tablist">
+     <button type="button" role="tab" data-mode="visual" aria-selected="true">Visual</button>
+     <button type="button" role="tab" data-mode="html" aria-selected="false">HTML</button>
+     <button type="button" role="tab" data-mode="markdown" aria-selected="false">Markdown</button>
+    </div>
+    <div id="visualbox">
+     <div class="tools" id="tools"></div>
+     <div id="visual"></div>
+    </div>
+    <textarea id="code" hidden spellcheck="false"></textarea>
+    <p class="hint">These are filled in for you, in all three:
+     <code>{{logo}}</code> the logo,
+     <code>{{network_intro}}</code> the network's page (kept up to date, so you can add to it),
+     <code>{{name}}</code> your mirror's name,
+     <code>{{operator}}</code> your XDA name once verified,
+     <code>{{files}}</code> files here, <code>{{dlfiles}}</code> source files here, <code>{{size}}</code> their total size.</p>
+    <p><button type="button" class="ghost" id="startnet">Start from the network's page</button></p>
+    <b>Preview</b>
+    <iframe id="preview" sandbox title="Preview"></iframe>
+   </div>
+  </section>
+  <section class="step" data-step="review">
+   <h2>Check and start</h2>
+   <dl id="review"></dl>
+  </section>
+  <p class="err" id="err"></p>
+  <div class="nav">
+   <button type="button" class="ghost" id="back">Back</button>
+   <button type="submit" id="go">Next</button>
+  </div>
+ </form>
+
+ <div id="status" hidden>
+  <section>
+   <h2 id="phase"></h2>
+   <div class="bar"><i id="pbar"></i></div>
+   <dl>
+    <dt>Files</dt><dd id="files"></dd>
+    <dt>Size</dt><dd id="bytes"></dd>
+    <dt>Speed</dt><dd id="speed"></dd>
+    <dt>Time left</dt><dd id="eta"></dd>
+    <dt>Now</dt><dd id="current"></dd>
+    <dt>Public mirror</dt><dd id="join"></dd>
+    <dt id="tunnel-dt" hidden>Cloudflare Tunnel</dt><dd id="tunnel" hidden></dd>
+   </dl>
+   <p class="err" id="serr"></p>
+  </section>
+  <p><a href="/">Open the mirror</a></p>
+  <p><button type="button" class="ghost" id="reopen">Change these settings</button></p>
+ </div>
+</main>
+<script src="/_setup/tiptap.js"></script>
+<script src="/_setup/setup.js"></script>
+</body>
+</html>

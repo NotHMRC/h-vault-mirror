@@ -1,0 +1,18 @@
+[23-Dec-2011 12:53:56] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 12:54:20] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 12:54:47] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 13:02:08] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 13:02:36] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 13:07:23] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 13:10:59] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 13:11:03] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 13:11:03] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 13:12:25] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 13:12:25] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 13:13:16] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 13:13:16] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 13:13:42] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 13:13:42] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 13:17:15] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 13:17:18] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171
+[23-Dec-2011 13:17:18] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/opensensesdk/htc_opensense_sdk_for_phones.zip on line 171

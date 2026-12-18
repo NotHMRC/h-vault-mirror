@@ -1,0 +1,18 @@
+{
+  "$schema": "../app-info-schema.json",
+  "name": "H-VAULT mirror",
+  "id": "h-vault-mirror",
+  "available": true,
+  "short_desc": "Help keep HTC's phone kernel sources and tools online",
+  "author": "NotHMRC",
+  "port": 8450,
+  "categories": ["utilities", "network-tools"],
+  "description": "Runs a mirror for H-VAULT, the archive of HTC's developer files. You pick how much space to give it; it downloads what the network is missing near you and checks every file.",
+  "tipi_version": 1,
+  "version": "0.1.0",
+  "source": "https://codeberg.org/NotHMRC/h-vault-mirror",
+  "exposable": false,
+  "no_gui": false,
+  "supported_architectures": ["arm64", "amd64"],
+  "form_fields": []
+}

@@ -1,0 +1,18 @@
+version: "3.7"
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: h-vault-mirror_web_1
+      APP_PORT: 8450
+
+  web:
+    # Pin by digest when submitting: ghcr.io/nothmrc/h-vault-mirror:<version>@sha256:<digest>
+    image: ghcr.io/nothmrc/h-vault-mirror:latest
+    restart: on-failure
+    stop_grace_period: 1m
+    environment:
+      HVM_LAN_PORT: "8450"
+      HVM_LAN_PROXY: "1"
+    volumes:
+      - ${APP_DATA_DIR}/data:/data

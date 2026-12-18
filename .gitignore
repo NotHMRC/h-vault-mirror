@@ -1,0 +1,5 @@
+/data/
+*.part
+__pycache__/
+installer/src-tauri/target/
+installer/src-tauri/gen/

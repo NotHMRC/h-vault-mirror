@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>h-vault-mirror</Name>
+  <Repository>ghcr.io/nothmrc/h-vault-mirror:latest</Repository>
+  <Registry>https://github.com/NotHMRC/h-vault-mirror/pkgs/container/h-vault-mirror</Registry>
+  <Network>host</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://codeberg.org/NotHMRC/h-vault-mirror/issues</Support>
+  <Project>https://codeberg.org/NotHMRC/h-vault-mirror</Project>
+  <Overview>Runs a mirror for H-VAULT, the archive of HTC's developer files (kernel sources, bootloader tools, RUUs). You pick how much space to give it; it downloads what the network is missing near you and checks every file. Pick the free address to share it publicly without opening ports (Unraid already uses 80 and 443).</Overview>
+  <Category>Network:Other Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8450]/_setup/</WebUI>
+  <Icon>https://codeberg.org/NotHMRC/h-vault-mirror/raw/branch/main/app/static/logo.png</Icon>
+  <Config Name="Data" Target="/data" Default="/mnt/user/appdata/h-vault-mirror" Mode="rw" Description="Where the mirror keeps its files (it can use hundreds of GB; you pick how much)" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/h-vault-mirror</Config>
+  <Config Name="Setup page port" Target="HVM_LAN_PORT" Default="8450" Mode="" Description="Port for the setup page on your network" Type="Variable" Display="always" Required="true" Mask="false">8450</Config>
+</Container>

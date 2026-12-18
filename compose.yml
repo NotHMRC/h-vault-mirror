@@ -1,0 +1,14 @@
+# For NAS boxes (Synology, Unraid, TrueNAS...) that run Docker: create a project from this file, start it, then open
+# http://<your NAS>:8450/ from a computer on the same network to set it up. On a Pi or any Linux box, use install.sh.
+services:
+  h-vault-mirror:
+    build: .
+    container_name: h-vault-mirror
+    # Host networking keeps visitors' real addresses, which the setup page needs to know it's being opened locally
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      # The setup page's port on your network; change it if something on the NAS already uses 8450
+      HVM_LAN_PORT: "8450"
+    volumes:
+      - ./data:/data

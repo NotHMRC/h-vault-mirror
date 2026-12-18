@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>h-vault mirror installer</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+ <h1>h-vault mirror installer</h1>
+ <p>Puts an h-vault mirror on a computer on your network: a Raspberry Pi, a home server, an old laptop.</p>
+</header>
+<main>
+
+<section id="s-pick">
+ <h2>1. Pick the computer</h2>
+ <p class="hint">It needs to run Linux and have SSH turned on. Computers on your network that accept SSH show up here.</p>
+ <div class="row">
+  <button id="rescan" class="ghost"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>Look again</button>
+  <span id="scanstate" class="hint"></span>
+ </div>
+ <div id="hosts"></div>
+ <div id="skipped"></div>
+ <div class="field">
+  <b>Or type its address</b>
+  <input type="text" id="host" placeholder="192.168.1.50 or raspberrypi.local" autocomplete="off" spellcheck="false">
+ </div>
+</section>
+
+<section id="s-login">
+ <h2>2. Log in to it</h2>
+ <div class="field"><b>Username</b><input type="text" id="user" placeholder="pi" autocomplete="off" spellcheck="false"></div>
+ <div class="field">
+  <b>Password</b>
+  <input type="password" id="password" autocomplete="off">
+  <span class="hint">Used to log in and to install as administrator (sudo). It goes only to that computer, encrypted, and isn't saved. Leave it empty to use your SSH key.</span>
+ </div>
+ <div id="keybox" hidden>
+  <p class="hint">That computer's fingerprint:</p>
+  <p class="code" id="fp"></p>
+  <p id="fpnote"></p>
+ </div>
+ <p class="err" id="err"></p>
+ <button id="go"><svg viewBox="0 0 24 24"><path d="M12 15V3"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>Install</button>
+</section>
+
+<section id="s-run" hidden>
+ <h2 id="runtitle">3. Installing</h2>
+ <div class="bar"><i id="barfill"></i></div>
+ <pre id="log"></pre>
+ <div id="done" hidden>
+  <p>The mirror is running. Its setup page asks a few questions (or just press Start) and then it starts downloading.</p>
+  <button id="open"><svg viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>Open the setup page</button>
+  <span class="hint" id="link"></span>
+ </div>
+ <button id="back" class="ghost" hidden>Back</button>
+</section>
+
+</main>
+<script src="app.js"></script>
+</body>
+</html>

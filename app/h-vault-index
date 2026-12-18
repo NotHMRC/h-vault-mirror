@@ -1,0 +1,631 @@
+#!/usr/bin/python3 -I
+"""Build static directory listings (with SHA-256 per file) for an H-VAULT mirror.
+
+Reads  /srv/htcdev (read-only bind of ~/htcdev)
+Writes /srv/h-vault-listings/gen-<time>/<dir>/index.html + SHA256SUMS,
+then points the symlink /srv/h-vault-listings/current at it.
+Also writes /_hidden/files.json (every file here, with size and SHA-256), which the network reads to know what each
+mirror has.
+Hashes are cached by (size, mtime) in ~/.cache/h-vault/hashes.json, so reruns only hash new or changed files.
+"""
+import email.utils, glob, hashlib, html, io, json, math, os, re, shutil, subprocess, sys, time, urllib.error, urllib.parse, urllib.request, zipfile, zlib
+
+# Paths can be overridden for other mirrors (the VPS copy sets these in its systemd unit)
+SRC = os.environ.get('H_VAULT_SRC', '/srv/htcdev')
+OUT = os.environ.get('H_VAULT_OUT', '/srv/h-vault-listings')
+CACHE = os.path.expanduser('~/.cache/h-vault/hashes.json')
+# The network's intro HTML, added as-is at the top of the root page, above the file list (h-vault-config.path rebuilds when it changes)
+INTRO = os.path.expanduser('~/.config/h-vault/intro.html')
+# Mirror list: one per line, "Label | https://host | long description | priority" (# for comments).
+# Priority = the mirror's average upload speed in Mbps. Only shown in descriptions; it doesn't affect which mirror is picked.
+# The old "Label https://host" form still works.
+MIRRORS = os.path.expanduser('~/.config/h-vault/mirrors.txt')
+# The download buttons on the archived downloads page read the list from /_hidden/mirrors.json
+STATIC = os.environ.get('H_VAULT_STATIC', '/srv/h-vault-static')
+# Fast mode: <FAST>/<folder>/<name>.tar.zst + <name>.tar.zst.json ({size, sha256}), made by repack-zst, served at /_fast/
+FAST = os.environ.get('H_VAULT_FAST', '/srv/h-vault-fast')
+# Copies of the site's text files with ready-made .br/.gz/.zst versions next to them (Caddy "precompressed")
+PRE = os.environ.get('H_VAULT_PRE', '/srv/h-vault-pre')
+# The network's main site, which finds each file on whichever mirror has it. It has no files of its own, so it's never
+# used as a mirror. A line for it in mirrors.txt only changes how it shows in the mirror menu; this is the default.
+MAIN_SITE = ('All mirrors (automatic)', 'https://h-vault.toaster.quest', 'Every file from every mirror, downloaded from whichever is fastest for you', 0)
+SPEED_TEST = 2 << 20    # size of /_hidden/speedtest.bin, which other mirrors and visitors time to pick the fastest mirror
+TEXT = ('.html', '.css', '.js', '.svg', '.xml', '.txt')
+
+
+def squeeze(path):
+    """Write path.br, .gz and .zst at maximum compression (tools that aren't installed are skipped)."""
+    for ext, cmd in (('.br', ['brotli', '-q', '11', '-c', path]), ('.gz', ['gzip', '-9', '-n', '-c', path]), ('.zst', ['zstd', '-19', '-q', '-c', path])):
+        if not shutil.which(cmd[0]):
+            continue
+        with open(path + ext + '.tmp', 'wb') as f:
+            ok = subprocess.run(cmd, stdout=f).returncode == 0
+        if ok and os.path.getsize(path + ext + '.tmp') < os.path.getsize(path):
+            os.replace(path + ext + '.tmp', path + ext)
+        else:
+            os.remove(path + ext + '.tmp')
+            if os.path.exists(path + ext):
+                os.remove(path + ext)
+
+
+def squeeze_site():
+    """Keep PRE in step with the text files in SRC; only new or changed files are compressed."""
+    keep = set()
+    for root, _, names in os.walk(SRC):
+        for n in names:
+            s = os.path.join(root, n)
+            st = os.stat(s)
+            if not n.lower().endswith(TEXT) or st.st_size < 600 or st.st_size > 20e6:
+                continue
+            d = os.path.join(PRE, os.path.relpath(s, SRC))
+            keep.add(d)
+            if os.path.exists(d) and (os.stat(d).st_size, os.stat(d).st_mtime_ns) == (st.st_size, st.st_mtime_ns) \
+                    and all(os.path.exists(d + e) for e, tool in (('.br', 'brotli'), ('.zst', 'zstd')) if shutil.which(tool)):
+                continue                # unchanged, and has every copy this box can make
+            os.makedirs(os.path.dirname(d), exist_ok=True)
+            tmp = d + '.new'
+            shutil.copyfile(s, tmp)
+            for e in ('.br', '.gz', '.zst'):        # never serve an old compressed copy of a new file
+                if os.path.exists(d + e):
+                    os.remove(d + e)
+            os.replace(tmp, d)
+            squeeze(d)
+            os.utime(d, ns=(st.st_mtime_ns, st.st_mtime_ns))
+    for root, _, names in os.walk(PRE):
+        for n in names:
+            f = os.path.join(root, n)
+            if f not in keep and not (f.endswith(('.br', '.gz', '.zst')) and f.rsplit('.', 1)[0] in keep):
+                os.remove(f)
+
+
+def fast_files(rel, files):
+    """{original name: (fast name, size, sha256)} for files in this folder that have a fast copy."""
+    out = {}
+    for name, *_ in files:
+        n = fast_name(name)
+        p = os.path.join(FAST, rel, n)
+        try:
+            j = json.load(open(p + '.json'))
+            if os.path.getsize(p) == j['size']:
+                out[name] = (n, j['size'], j['sha256'])
+        except (OSError, ValueError, KeyError):
+            pass
+    return out
+
+
+def fast_name(name):
+    for e in ('.tar.gz', '.tgz', '.tar.bz2', '.zip'):
+        if name.lower().endswith(e):
+            return name[:-len(e)] + '.tar.zst'
+    return name + '.tar.zst'
+
+
+# the network's special priority (2026-12-14): shown exactly like this, and it beats any number
+CLOUD, CLOUD_PRIO = '\U0001f7e0\u2601\ufe0f\u26a1', 1e300
+
+
+VIRTUAL_PRIO = 9e299     # just under CLOUD
+VIRTUAL_DESC = {}        # origin -> description, filled in by load_virtual
+# A Google Drive line: what = link [> name inside a zip] [| description]
+DRIVE_LINE = re.compile(r'\s*(.+?)\s*=\s*(https://(?:drive|docs|drive\.usercontent)\.google\.com/\S+|https://archive\.org/\S+|[A-Za-z0-9_-]{20,})(?:\s+>\s+([^|]+?))?\s*(?:\|\s*(.*?))?\s*$')
+DRIVE = re.compile(r'(?:https://(?:drive|docs|drive\.usercontent)\.google\.com/\S*?(?:/d/|[?&]id=))?([A-Za-z0-9_-]{20,})(?:[/?&#]\S*)?')
+SOURCES = 'dl4.htc.com/RomCode/Source_and_Binaries/'
+FOLDER = re.compile(r'https://drive\.google\.com/drive/(?:u/\d+/)?folders/([A-Za-z0-9_-]{20,})(?:[/?#]\S*)?')
+
+
+def load_virtual():
+    """Virtual mirrors: files on Google Drive, listed by hand in mirrors.txt. They aren't in the mirror
+    menu; the h-vault Worker serves them at /_virtual/<number>/ by redirecting to Google. Format:
+      [Google Drive]                       (or [Google Drive | a description for mirrors.json])
+      Any link line can end with "| its own description", which replaces the heading's for that one.
+      some-kernel.zip = https://drive.google.com/file/d/.../view        (no folder = HTC's source folder)
+      www.htcdev.com/ruu/thing.exe = https://drive.google.com/file/d/.../view
+      * = https://drive.google.com/file/d/.../view                      (a zip: every file inside that the other mirrors have)
+      some-kernel.zip = https://drive.google.com/file/d/.../view > folder/inside/the/zip/some-kernel.zip
+      * = https://drive.google.com/drive/folders/...                     (a folder, and all the folders in it: every file goes
+                                                                          into HTC's source folder under its own name)
+    Each link is its own mirror, named after its
+    heading, or "heading: file name" when a heading has several links. The heading's description goes with each.
+    Returns [(label, origin, [(path or '*', Drive file id, name inside the zip or '')])]"""
+    sections = []
+    try:
+        lines = open(MIRRORS).read().splitlines()
+    except OSError:
+        lines = []
+    for line in map(str.strip, lines):
+        if not line or line.startswith('#'):
+            continue
+        if m := re.fullmatch(r'\[([^|]+?)\s*(?:\|\s*(.*?))?\s*\]', line):     # [Name] or [Name | description]
+            sections.append((m[1].strip(), m[2] or '', []))
+        elif sections and (m := DRIVE_LINE.fullmatch(line)):
+            path = re.sub(r'^https?://', '', m[1]).lstrip('/')
+            path = path if '/' in path or path == '*' else SOURCES + path
+            if (folder := FOLDER.fullmatch(m[2])) and path == '*' and not m[3]:
+                sections[-1][2].append(('*', 'folder:' + folder[1], '', m[4] or ''))
+                continue
+            link = DRIVE.fullmatch(m[2])
+            if not link or not safe(path):
+                print(f'mirrors.txt: skipping {line!r} (needs "file = Google Drive link")', file=sys.stderr)
+                continue
+            sections[-1][2].append((path, link[1], m[3] or '', m[4] or ''))
+    out = []
+    for label, desc, items in sections:
+        for item in items:
+            origin = f'{MAIN_SITE[1]}/_virtual/{len(out)}'
+            out.append((label if len(items) == 1 else f'{label}: {thing_name(*item[:3])}', origin, [item[:3]]))
+            VIRTUAL_DESC[origin] = item[3] or desc      # its own description, else the heading's
+    return out
+
+
+def thing_name(path, i, inside):
+    """What to call one Google Drive link in the mirror list: its file name, or the zip's or folder's name on Google
+    Drive (from the caches, so no network is needed)"""
+    if inside and inside != 'folder' or path != '*':
+        return (inside or path).rpartition('/')[2]
+    try:
+        if i.startswith('folder:'):
+            return json.load(open(os.path.expanduser(f'~/.cache/h-vault/folder-{i[7:]}.json')))['title']
+        return json.load(open(os.path.expanduser('~/.cache/h-vault/virtual.json')))[i]['name']
+    except (OSError, ValueError, KeyError, TypeError):
+        return 'Google Drive ' + ('folder' if i.startswith('folder:') else 'file')
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+WAYBACK = 'https://web.archive.org/'
+WAYBACK_HOSTS = ('dl4.htc.com/', 'www.htcdev.com/')
+
+
+
+
+
+
+
+def safe(path):     # these names become folders and links here, and other mirrors are run by other people
+    return (isinstance(path, str) and 0 < len(path) < 1000 and path.isprintable() and '\\' not in path
+            and all(x not in ('', '.', '..') and len(x.encode()) < 250 for x in path.split('/')) and not path.startswith('_'))
+
+
+def load_mirrors():
+    """The real mirrors: [(label, origin, description, priority)]. A line for the main site updates MAIN_SITE instead."""
+    global MAIN_SITE
+    out, virtual = [], False
+    try:
+        lines = open(MIRRORS).read().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith('#'):
+            continue
+        header = re.fullmatch(r'\s*\[.+\]\s*', line)
+        virtual = virtual or header
+        if header or virtual and ('|' not in line or DRIVE_LINE.match(line)):     # virtual mirrors: see load_virtual
+            continue
+        prio = 0
+        if '|' in line:
+            parts = [x.strip() for x in line.split('|', 3)] + ['', '', '']
+            label, url, desc = parts[0], parts[1], parts[2]
+            if parts[3].replace('\ufe0f', '') == CLOUD.replace('\ufe0f', ''):     # some editors drop the invisible emoji selector
+                prio = CLOUD_PRIO
+            elif parts[3]:
+                try:
+                    prio = float(parts[3])
+                    if not math.isfinite(prio):
+                        raise ValueError
+                except ValueError:
+                    prio = 0
+                    print(f'mirrors.txt: priority {parts[3]!r} is not a number, using 0', file=sys.stderr)
+        else:
+            *label, url = line.split()
+            label, desc = ' '.join(label), ''
+        u = urllib.parse.urlsplit(url)
+        if u.scheme not in ('http', 'https') or not u.netloc:
+            print(f'mirrors.txt: skipping {url!r} (needs http:// or https://)', file=sys.stderr)
+            continue
+        if u.netloc.lower() == urllib.parse.urlsplit(MAIN_SITE[1]).netloc:
+            MAIN_SITE = (label or MAIN_SITE[0], MAIN_SITE[1], desc or MAIN_SITE[2], prio)
+            continue
+        # A path is kept: the Wayback mirror is web.archive.org/web/2/https://h-vault-wb.toaster.quest (paths are added to it)
+        out.append((label or u.netloc, f'{u.scheme}://{u.netloc}{u.path.rstrip("/")}', desc, prio))
+    return out or [('h-vault-slow.toaster.quest', 'https://h-vault-slow.toaster.quest', '', 0)]
+
+
+def write_mirrors_json(mirrors):
+    d = os.path.join(STATIC, '_hidden')
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, 'mirrors.json.tmp')
+    with open(tmp, 'w') as f:
+        json.dump([{'label': l, 'origin': o, 'description': ds, 'priority': p} for l, o, ds, p in mirrors]
+                  + [{'label': l, 'origin': o, 'description': VIRTUAL_DESC.get(o, ''), 'priority': VIRTUAL_PRIO, 'virtual': True} for l, o, _ in load_virtual()], f, indent=1)
+    os.replace(tmp, os.path.join(d, 'mirrors.json'))
+
+
+def load_cache():
+    try:
+        with open(CACHE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_cache(c):
+    os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+    tmp = CACHE + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(c, f, separators=(',', ':'))
+    os.replace(tmp, CACHE)
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while chunk := f.read(4 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def human(n):
+    for unit in ('B', 'KiB', 'MiB', 'GiB'):
+        if n < 1024 or unit == 'GiB':
+            return f'{n:.0f} {unit}' if unit == 'B' else f'{n:.1f} {unit}'
+        n /= 1024
+
+
+# Dark HTC green, from HTC's #8CC751
+CSS = """
+body{font:15px/1.45 system-ui,sans-serif;margin:0;background:#f6f8f3;color:#1f2a16}
+header{padding:18px 24px;background:#36551b;color:#f1f8ea}
+header a{color:#c6e6a5}
+h1{margin:0;font-size:20px;word-break:break-all}
+.top{display:flex;gap:16px;align-items:flex-start;justify-content:space-between}
+.mirrors{position:relative;flex:none}
+.mirrors summary{cursor:pointer;list-style:none;font-size:14px;white-space:nowrap;background:#243812;color:#f1f8ea;border:1px solid #8cc751;border-radius:4px;padding:3px 10px}
+.mirrors summary::-webkit-details-marker{display:none}
+.menu{position:absolute;right:0;top:calc(100% + 4px);z-index:10;min-width:260px;max-width:min(420px,90vw);padding:4px;background:#fff;color:#1f2a16;border:1px solid #d3dccb;border-radius:6px;box-shadow:0 6px 20px rgba(0,0,0,.25)}
+header .menu a{display:block;padding:6px 10px;border-radius:4px;color:inherit;text-decoration:none}
+header .menu a:hover{background:#eef5e6}
+.menu b{display:block;color:#36551b}
+.menu small{display:block;font-size:13px;color:#5b6652}
+.menu b .i{display:none;margin:0 0 0 6px}
+.menu a.cur b .i{display:inline-block}
+.bar{margin-top:8px;font-size:14px}
+.bar a{margin-right:18px}
+#fastmode{font:inherit;color:#c6e6a5;background:none;border:1px solid #8cc751;border-radius:4px;padding:2px 8px;cursor:pointer}
+#fastmode[aria-pressed=true]{background:#8cc751;color:#1f3310}
+main{padding:12px 24px 40px}
+.intro-wrap{padding-bottom:12px;margin-bottom:12px;border-bottom:2px solid #d3dccb}
+.intro{max-width:820px;margin:0 auto;line-height:1.6}
+.intro img{display:block;max-width:100%;height:auto;margin:16px 0 4px}
+.intro h1{font-size:28px;margin:8px 0 12px;word-break:normal}
+.intro h2{font-size:20px;margin:28px 0 8px}
+.intro p,.intro ul{margin:0 0 12px}
+.intro li{margin-bottom:6px}
+.intro code{background:#e4eadf;padding:1px 5px;border-radius:4px;font-size:14px}
+.egg{max-width:min(900px,92vw);max-height:85vh;background:#fff;color:#1f2a16;border:1px solid #8cc751;border-radius:8px;padding:16px 20px}
+.egg::backdrop{background:rgba(0,0,0,.5)}
+.egg h2{margin:0 0 6px;font-size:18px}
+.egg h3{margin:14px 0 4px;font-size:13px;word-break:break-all}
+.egg pre{margin:0 0 12px;padding:10px;max-height:30vh;overflow:auto;font-size:12px;background:#e4eadf;border-radius:4px}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-size:13px;color:#5b6652;border-bottom:2px solid #d3dccb;padding:6px 8px}
+td{padding:6px 8px;border-bottom:1px solid #e4eadf;vertical-align:top}
+td.size,td.time{white-space:nowrap;color:#5b6652}
+td.size{text-align:right}
+code.hash{font-size:12px;color:#5b6652;user-select:all;word-break:break-all}
+a{color:#44701c;text-decoration:none}
+a:hover{text-decoration:underline}
+.dir a{font-weight:600}
+.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vertical-align:-3px;margin-right:6px;flex:none}
+.mirrors summary .i{margin:0 0 0 4px}
+header a.page{background:#8cc751;color:#1f3310;padding:2px 8px;border-radius:4px}
+@media (prefers-color-scheme:dark){
+ body{background:#0f130c;color:#e4ecdc} header{background:#243812} th{color:#9aa58f;border-color:#2f3a26}
+ td{border-color:#20291a} td.size,td.time,code.hash{color:#9aa58f} a{color:#8cc751}
+ header a.page{background:#8cc751;color:#1f3310}
+ .intro-wrap{border-color:#2f3a26} .intro code{background:#20291a}
+ .egg{background:#161d11;color:#e4ecdc} .egg pre{background:#0f130c}
+ .menu{background:#161d11;color:#e4ecdc;border-color:#2f3a26} header .menu a:hover{background:#243812} .menu b{color:#8cc751} .menu small{color:#9aa58f}}
+"""
+
+
+# Lucide icons (https://lucide.dev, ISC licence, (c) Lucide Icons and Contributors), inlined once per page as a sprite
+ICONS = {
+    'check': '<path d="M20 6 9 17l-5-5"/>',
+    'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+    'corner-left-up': '<path d="M14 9 9 4 4 9"/><path d="M20 20h-7a4 4 0 0 1-4-4V4"/>',
+    'file-archive': '<path d="M13.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v11.5"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M8 12v-1"/><path d="M8 18v-2"/><path d="M8 7V6"/><circle cx="8" cy="20" r="2"/>',
+    'file-code': '<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 12.5 8 15l2 2.5"/><path d="m14 12.5 2 2.5-2 2.5"/>',
+    'file-text': '<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+    'file': '<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/>',
+    'folder': '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+    'globe': '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+    'zap': '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+    'hash': '<line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/>',
+    'image': '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+}
+SPRITE = ('<svg xmlns="http://www.w3.org/2000/svg" style="display:none"><!-- Lucide icons, ISC licence -->'
+          + ''.join(f'<symbol id="i-{k}" viewBox="0 0 24 24">{v}</symbol>' for k, v in ICONS.items()) + '</svg>')
+KIND = [(('.zip', '.tar.gz', '.tgz', '.gz', '.bz2', '.xz', '.rar', '.7z'), 'file-archive'),
+        (('.html', '.htm', '.css', '.js', '.json', '.xml'), 'file-code'),
+        (('.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.webp', '.bmp'), 'image'),
+        (('.txt', '.md', '.pdf'), 'file-text')]
+
+
+def icon(name):
+    return f'<svg class="i" aria-hidden="true"><use href="#i-{name}"/></svg>'
+
+
+def file_icon(fn):
+    low = fn.lower()
+    return icon(next((ic for exts, ic in KIND if low.endswith(exts)), 'file'))
+
+
+def describe(d, origin, prio):
+    """Mirror description with the network's templates (2026-12-14):
+      {{std1}}       -> {{"Slow" if priority < 25 else "Fast"}} ({{priority}} Mbps)
+      {{std2}}       -> {{dlfiles}} source files, {{"" if haswebsite else "no"}} website mirror
+      {{priority}}   -> the mirror's priority (its upload speed in Mbps)
+      {{dlfiles}}    -> that mirror's own number of source files   } read in the browser from each mirror's
+      {{haswebsite}} -> yes/no: that mirror has the htcdev.com site } /_hidden/stats.json, so they're always its own
+    """
+    p = CLOUD if prio == CLOUD_PRIO else f'{prio:.15g}'
+    d = d.replace('{{std1}}', f'{"Slow" if prio < 25 else "Fast"} ({{{{priority}}}} Mbps)')
+    d = d.replace('{{std2}}', '{{dlfiles}} source files, {{nowebsite}}website mirror')
+    e = html.escape(d).replace('{{priority}}', p)
+    o = html.escape(origin)
+    for name, default in (('dlfiles', '?'), ('haswebsite', '?'), ('nowebsite', '')):
+        e = e.replace('{{' + name + '}}', f'<span class="hv-{name}" data-origin="{o}">{default}</span>')
+    return e
+
+
+def write_stats(dlfiles, files, haswebsite):
+    d = os.path.join(STATIC, '_hidden')
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, 'stats.json.tmp')
+    with open(tmp, 'w') as f:
+        json.dump({'dlfiles': dlfiles, 'files': files, 'haswebsite': haswebsite}, f)
+    os.replace(tmp, os.path.join(d, 'stats.json'))
+
+
+def switcher(mirrors, rel):
+    path = '/' + ''.join(urllib.parse.quote(x) + '/' for x in rel.split('/') if x)
+    items = ''.join(
+        f'<a href="{html.escape(o + path)}" data-origin="{html.escape(o)}"><b>{html.escape(l)}{icon("check")}</b>'
+        + (f'<small>{describe(d, o, p)}</small>' if d else '') + '</a>'
+        for l, o, d, p in [MAIN_SITE, *mirrors] if '/_virtual/' not in o)
+    # JS only marks the mirror you're on and keeps ?query/#hash; links already work without it
+    return ('<details class="mirrors"><summary><span>Mirror</span>' + icon('chevron-down') + '</summary><div class="menu">' + items + '</div></details>'
+            '<script>(function(){var d=document.querySelector(".mirrors");'
+            'd.querySelectorAll("a").forEach(function(a){'
+            'if(a.dataset.origin===location.origin){a.className="cur";'
+            'd.querySelector("summary span").textContent=a.querySelector("b").textContent;}'
+            'a.href=a.dataset.origin+location.pathname+location.search+location.hash;});'
+            'var st={};d.querySelectorAll("[class^=hv-]").forEach(function(s){var o=s.dataset.origin;'
+            'st[o]=st[o]||fetch(o+"/_hidden/stats.json",{cache:"no-store"}).then(function(r){return r.json();});'
+            'st[o].then(function(j){var k=s.className.slice(3);'
+            's.textContent=k==="dlfiles"?j.dlfiles:k==="haswebsite"?(j.haswebsite?"yes":"no"):(j.haswebsite?"":"no ");})["catch"](function(){});});'
+            'document.addEventListener("click",function(e){if(!d.contains(e.target))d.removeAttribute("open");});})();</script>')
+
+
+FAST_JS = '''<script>(function(){
+var b=document.getElementById('fastmode'),K='hv-fast',rows=document.querySelectorAll('tr[data-fast]'),sums=document.getElementById('sums');
+function on(){try{return localStorage.getItem(K)==='1';}catch(e){return false;}}
+function show(f){
+  b.setAttribute('aria-pressed',f);b.querySelector('span').textContent='Fast mode: '+(f?'on':'off');
+  rows.forEach(function(r){
+    var a=r.querySelector('a'),t=a.lastChild,s=r.querySelector('.size'),h=r.querySelector('code');
+    if(!r._o)r._o=[a.getAttribute('href'),t.nodeValue,s.textContent,h.textContent];
+    var v=f?[r.dataset.fast,r.dataset.fname,r.dataset.fsize,r.dataset.fsha]:r._o;
+    a.setAttribute('href',v[0]);t.nodeValue=v[1];s.textContent=v[2];h.textContent=v[3];
+  });
+  if(sums&&sums.dataset.fast){if(!sums._o)sums._o=sums.getAttribute('href');sums.setAttribute('href',f?sums.dataset.fast:sums._o);}
+}
+b.addEventListener('click',function(){
+  var f=!on();
+  if(f)alert('Fast mode gives you smaller .tar.zst copies, recompressed by this mirror.\\n\\nThe source code inside is the same, but the files are NOT identical to HTC\\'s originals: they have different names and different SHA-256 hashes. Turn fast mode off if you need the original files.\\n\\nFiles without a fast copy still download as the original.');
+  try{localStorage.setItem(K,f?'1':'0');}catch(e){}
+  show(f);
+});
+show(on());
+})();</script>'''
+
+
+def page(rel, dirs, files, has_index, intro='', mirrors=(), fast=None):
+    fast = fast or {}
+    furl = '/_fast/' + urllib.parse.quote(rel) + '/'
+    in_dl4 = rel.split('/')[0] == 'dl4.htc.com'
+    title = '/' + rel + ('/' if rel else '')
+    crumbs = ['<a href="/">h-vault</a>']
+    acc = ''
+    for part in [p for p in rel.split('/') if p]:
+        acc += urllib.parse.quote(part) + '/'
+        crumbs.append(f'<a href="/{acc}">{html.escape(part)}</a>')
+    bar = []
+    if rel:
+        bar.append('<a href="../">' + icon('corner-left-up') + 'Parent directory</a>')
+    if has_index:
+        bar.append('<a class="page" href="index.html">' + icon('globe') + 'View page</a>')
+    if files:
+        bar.append('<a id="sums" href="SHA256SUMS"' + (f' data-fast="{furl}SHA256SUMS"' if fast else '') + '>' + icon('hash') + 'SHA256SUMS</a>')
+    if in_dl4:
+        bar.append('<button id="fastmode" type="button" aria-pressed="false">' + icon('zap') + '<span>Fast mode: off</span></button>')
+    rows = []
+    for name, mtime in dirs:
+        q = urllib.parse.quote(name)
+        rows.append(f'<tr class="dir"><td><a href="{q}/">{icon("folder")}{html.escape(name)}/</a></td><td class="size">-</td>'
+                    f'<td class="time">{time.strftime("%Y-%m-%d %H:%M", time.gmtime(mtime))}</td><td></td></tr>')
+    for name, size, mtime, digest in files:
+        q = urllib.parse.quote(name)
+        f = fast.get(name)
+        data = (f' data-fast="{furl}{urllib.parse.quote(f[0])}" data-fname="{html.escape(f[0])}" data-fsize="{human(f[1])}" data-fsha="{f[2]}"' if f else '')
+        rows.append(f'<tr{data}><td><a href="{q}">{file_icon(name)}{html.escape(name)}</a></td><td class="size">{human(size)}</td>'
+                    f'<td class="time">{time.strftime("%Y-%m-%d %H:%M", time.gmtime(mtime))}</td>'
+                    f'<td><code class="hash">{digest}</code></td></tr>')
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(title)} · h-vault</title><style>{CSS}</style></head><body>{SPRITE}
+<header><div class="top"><h1>{' / '.join(crumbs)}</h1>{switcher(mirrors, rel)}</div><div class="bar">{''.join(bar)}</div></header>
+<main>{intro}<table><thead><tr><th>Name</th><th>Size</th><th>Modified (UTC)</th><th>SHA-256</th></tr></thead>
+<tbody>{''.join(rows)}</tbody></table></main>{FAST_JS if in_dl4 else ''}{EGG_JS}</body></html>
+"""
+
+
+# Easter egg: click the header 5 times to see the error logs HTC left in public on htcdev.com
+EGG_JS = '''<script>(function(){
+var n=0,last=0,busy=false,U='https://www.htcdev.com/downloads/';
+document.querySelector('header').addEventListener('click',function(e){
+  if(e.target.closest('.mirrors,.bar'))return;
+  var a=e.target.closest('a'),t=Date.now();
+  if(a&&a.href.split('#')[0]===location.href.split('#')[0])e.preventDefault();else if(a)return;
+  n=t-last<2000?n+1:1;last=t;
+  if(n<5||busy)return;
+  n=0;busy=true;
+  Promise.all(['htc-error-log.txt','htc-error-log-2.txt'].map(function(f){return fetch('/_hidden/'+f).then(function(r){if(!r.ok)throw 0;return r.text();});})).then(function(t){
+    var d=document.createElement('dialog');d.className='egg';
+    d.innerHTML='<h2>23 December 2011, HTC</h2><p>Two days before Christmas, HTC\\'s web server tried to run the OpenSense SDK zips as PHP code. The error logs were still public in 2026.</p>'+
+      '<h3>'+U+'error_log</h3><pre></pre><h3>'+U+'opensensesdk/error_log</h3><pre></pre><form method="dialog"><button>Close</button></form>';
+    d.querySelectorAll('pre').forEach(function(p,i){p.textContent=t[i];});
+    d.addEventListener('close',function(){d.remove();busy=false;});
+    document.body.appendChild(d);d.showModal();
+  })["catch"](function(){busy=false;});
+});
+})();</script>'''
+
+
+def load_intro():
+    try:
+        with open(INTRO) as f:
+            intro = f.read()
+    except OSError:
+        return ''
+    if '{{logo}}' in intro:     # ~/.config/h-vault/logo.html: the logo in every format, kept out of intro.html because it's long
+        try:
+            with open(os.path.join(os.path.dirname(INTRO), 'logo.html')) as f:
+                logo = f.read()
+        except OSError:
+            logo = '<img src="/_hidden/logo.svg" alt="H-VAULT unofficial mirror" width="540" height="179" style="margin:auto">'
+        intro = intro.replace('{{logo}}', logo)
+    return '<div class="intro-wrap">' + intro + '</div>'
+
+
+def write_page(out, gen, rel, text):
+    pg = os.path.join(gen, rel, 'index.html')
+    with open(pg, 'w') as f:
+        f.write(text)
+    old = os.path.join(out, 'current', rel, 'index.html')
+    if os.path.exists(old + '.br') and open(old, 'rb').read() == open(pg, 'rb').read():
+        for e in ('.br', '.gz', '.zst'):        # page hasn't changed: reuse its compressed copies
+            if os.path.exists(old + e):
+                os.link(os.path.realpath(old + e), pg + e)
+    else:
+        squeeze(pg)
+
+
+def publish(out, gen):
+    """Swap the live symlink atomically, then drop older generations"""
+    tmp = os.path.join(out, 'current.tmp')
+    if os.path.lexists(tmp):
+        os.remove(tmp)
+    os.symlink(os.path.basename(gen), tmp)
+    os.replace(tmp, os.path.join(out, 'current'))
+    for d in os.listdir(out):
+        if d.startswith('gen-') and d != os.path.basename(gen):
+            shutil.rmtree(os.path.join(out, d))
+
+
+def write_files_json(files, fast):
+    """What this mirror has: files {path: [size, mtime, sha256]}, fast {original path: [fast name, size, sha256]}"""
+    p = os.path.join(STATIC, '_hidden', 'files.json')
+    # For fast copies made by the deterministic repack: how much they unpack to and which zstd made them, so a mirror
+    # can work out whether making one itself (and checking it against the SHA-256 above) beats downloading it
+    info = {}
+    for orig, (name, *_) in fast.items():
+        try:
+            j = json.load(open(os.path.join(FAST, os.path.dirname(orig), name + '.json')))
+            if j.get('zstd') and j.get('raw'):
+                info[orig] = [j['raw'], j['zstd']]
+        except (OSError, ValueError):
+            pass
+    with open(p + '.tmp', 'w') as f:
+        json.dump({'files': files, 'fast': fast, 'fast_info': info}, f, separators=(',', ':'))
+    os.replace(p + '.tmp', p)
+
+
+
+
+
+
+
+
+def write_speedtest():
+    """2 MB of noise for timing mirrors when the file itself is too small (served uncached)"""
+    p = os.path.join(STATIC, '_hidden', 'speedtest.bin')
+    if not os.path.exists(p):
+        with open(p + '.tmp', 'wb') as f:
+            f.write(os.urandom(SPEED_TEST))
+        os.replace(p + '.tmp', p)
+
+
+
+
+def main():
+    cache, new_cache, hashed = load_cache(), {}, 0
+    all_files, all_fast = {}, {}
+    intro = load_intro()
+    mirrors = load_mirrors()
+    write_mirrors_json(mirrors)
+    gen = os.path.join(OUT, time.strftime('gen-%Y%m%d-%H%M%S'))
+    for root, dnames, fnames in os.walk(SRC):
+        dnames.sort(key=str.lower)
+        rel = os.path.relpath(root, SRC)
+        rel = '' if rel == '.' else rel
+        dirs = [(d, os.stat(os.path.join(root, d)).st_mtime) for d in dnames]
+        files = []
+        for fn in sorted(fnames, key=str.lower):
+            p = os.path.join(root, fn)
+            st = os.stat(p)
+            key = os.path.join(rel, fn)
+            hit = cache.get(key)
+            if hit and hit[0] == st.st_size and hit[1] == st.st_mtime_ns:
+                digest = hit[2]
+            else:
+                digest = sha256(p)
+                hashed += 1
+                if hashed % 20 == 0:
+                    save_cache(new_cache | {key: [st.st_size, st.st_mtime_ns, digest]})
+            new_cache[key] = [st.st_size, st.st_mtime_ns, digest]
+            files.append((fn, st.st_size, st.st_mtime, digest))
+            all_files[key] = [st.st_size, int(st.st_mtime), digest]
+        od = os.path.join(gen, rel)
+        os.makedirs(od, exist_ok=True)
+        fast = fast_files(rel, files) if rel.split('/')[0] == 'dl4.htc.com' else {}
+        if fast:
+            with open(os.path.join(FAST, rel, 'SHA256SUMS'), 'w') as f:
+                f.writelines(f'{s}  {n}\n' for n, _, s in fast.values())
+        all_fast.update({os.path.join(rel, n): list(v) for n, v in fast.items()})
+        write_page(OUT, gen, rel, page(rel, dirs, files, 'index.html' in fnames, intro if not rel else '', mirrors, fast))
+        if files:
+            with open(os.path.join(od, 'SHA256SUMS'), 'w') as f:
+                f.writelines(f'{d}  {n}\n' for n, _, _, d in files)
+    save_cache(new_cache)
+    squeeze_site()
+    write_stats(sum(1 for k in new_cache if k.startswith('dl4.htc.com/')), len(new_cache),
+                any(k.startswith('www.htcdev.com/') for k in new_cache))
+    publish(OUT, gen)
+    write_speedtest()
+    write_files_json(all_files, all_fast)     # after the listings, so the network never sees files before their pages
+    print(f'{len(new_cache)} files, {hashed} newly hashed -> {gen}')
+
+
+if __name__ == '__main__':
+    sys.exit(main())

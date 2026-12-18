@@ -1,0 +1,31 @@
+/* Same look as the mirror's own setup page */
+body{font:15px/1.5 system-ui,sans-serif;margin:0;background:#f6f8f3;color:#1f2a16}
+header{padding:18px 24px;background:#36551b;color:#f1f8ea}
+header h1{margin:0;font-size:20px}
+header p{margin:4px 0 0;font-size:14px;color:#c6e6a5}
+main{max-width:720px;margin:0 auto;padding:8px 24px 40px}
+section{background:#fff;border:1px solid #d3dccb;border-radius:8px;padding:16px 20px;margin:16px 0}
+h2{margin:0 0 10px;font-size:17px;color:#36551b}
+.hint{display:block;color:#5b6652;font-size:13px}
+input[type=text],input[type=password]{font:inherit;padding:7px 9px;border:1px solid #b9c6ad;border-radius:5px;width:100%;box-sizing:border-box;background:#fff;color:inherit}
+.field{margin:12px 0}
+.field b{display:block;font-size:14px;margin-bottom:4px}
+.row{display:flex;gap:12px;align-items:center}
+button{font:inherit;padding:9px 18px;border:0;border-radius:6px;background:#36551b;color:#f1f8ea;cursor:pointer;display:inline-flex;gap:8px;align-items:center}
+button.ghost{background:none;color:#36551b;border:1px solid #8cc751;padding:6px 14px}
+button:disabled{opacity:.5;cursor:default}
+button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.err{color:#b3261e;font-weight:600;min-height:1.4em;margin:8px 0}
+.code{font:14px ui-monospace,monospace;background:#eef2ea;padding:6px 10px;border-radius:5px;word-break:break-all;margin:4px 0}
+#hosts{margin:10px 0;display:grid;gap:6px}
+.host{display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid #d3dccb;border-radius:6px;cursor:pointer}
+.host:hover{background:#eef5e6}
+.host.sel{border-color:#36551b;background:#eef5e6}
+.host b{font-weight:600}
+.host small{display:block;color:#5b6652;font-size:13px}
+.tag{font-size:12px;background:#fff6dd;border:1px solid #e6c25a;border-radius:4px;padding:0 6px;margin-left:6px}
+.bad{color:#b3261e;font-weight:600}
+.good{color:#36551b}
+.bar{height:10px;background:#e4eadf;border-radius:5px;overflow:hidden;margin:10px 0}
+.bar i{display:block;height:100%;width:0;background:#8cc751;transition:width .4s}
+pre#log{font:12.5px/1.45 ui-monospace,monospace;background:#1f2a16;color:#e4eadf;border-radius:6px;padding:10px 12px;height:240px;overflow:auto;white-space:pre-wrap;margin:10px 0}

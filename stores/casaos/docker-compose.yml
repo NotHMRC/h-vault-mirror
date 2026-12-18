@@ -1,0 +1,42 @@
+name: h-vault-mirror
+services:
+  h-vault-mirror:
+    image: ghcr.io/nothmrc/h-vault-mirror:latest
+    container_name: h-vault-mirror
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      HVM_LAN_PORT: "8450"
+      HVM_LAN_PROXY: "1"
+    volumes:
+      - type: bind
+        source: /DATA/AppData/h-vault-mirror
+        target: /data
+    x-casaos:
+      envs:
+        - container: HVM_LAN_PORT
+          description:
+            en_us: Port for the setup page on your network
+      volumes:
+        - container: /data
+          description:
+            en_us: Where the mirror keeps its files (it can use hundreds of GB; you pick how much)
+x-casaos:
+  architectures: [amd64, arm64, arm]
+  main: h-vault-mirror
+  author: NotHMRC
+  developer: NotHMRC
+  category: Utilities
+  icon: https://codeberg.org/NotHMRC/h-vault-mirror/raw/branch/main/app/static/logo.png
+  tagline:
+    en_us: Help keep HTC's phone kernel sources and tools online
+  description:
+    en_us: |
+      Runs a mirror for H-VAULT, the archive of HTC's developer files (kernel sources, bootloader tools, RUUs) that
+      HTC no longer hosts reliably. You pick how much space to give it; it downloads what the network is missing near
+      you, checks every file, and can share them publicly through a free address with no router changes.
+  title:
+    en_us: H-VAULT mirror
+  port_map: "8450"
+  index: /_setup/
+  scheme: http

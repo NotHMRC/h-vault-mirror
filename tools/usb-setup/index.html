@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>h-vault mirror: USB setup for a Pi Zero</title>
+<style>
+body{font:15px/1.5 system-ui,sans-serif;margin:0;background:#f6f8f3;color:#1f2a16}
+header{padding:18px 24px;background:#36551b;color:#f1f8ea}
+header h1{margin:0;font-size:20px}
+header p{margin:4px 0 0;font-size:14px;color:#c6e6a5}
+main{max-width:720px;margin:0 auto;padding:8px 24px 40px}
+section{background:#fff;border:1px solid #d3dccb;border-radius:8px;padding:16px 20px;margin:16px 0}
+h2{margin:0 0 10px;font-size:17px;color:#36551b}
+.hint{display:block;color:#5b6652;font-size:13px}
+input,select{font:inherit;padding:7px 9px;border:1px solid #b9c6ad;border-radius:5px;width:100%;box-sizing:border-box;background:#fff;color:inherit}
+.field{margin:12px 0}
+.field b{display:block;font-size:14px;margin-bottom:4px}
+button{font:inherit;padding:9px 18px;border:0;border-radius:6px;background:#36551b;color:#f1f8ea;cursor:pointer;display:inline-flex;gap:8px;align-items:center}
+button.ghost{background:none;color:#36551b;border:1px solid #8cc751;padding:6px 14px}
+button:disabled{opacity:.5;cursor:default}
+button svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.err{color:#b3261e;font-weight:600;min-height:1.4em;margin:8px 0}
+.warn{background:#fff6dd;border:1px solid #e6c25a;border-radius:6px;padding:8px 10px;font-size:14px}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;margin:0}
+dt{color:#5b6652}
+dd{margin:0;word-break:break-all}
+ol{padding-left:20px;margin:6px 0}
+#nets{display:grid;gap:4px;margin:8px 0}
+.net{padding:6px 10px;border:1px solid #d3dccb;border-radius:6px;cursor:pointer;display:flex;justify-content:space-between}
+.net:hover,.net.sel{background:#eef5e6;border-color:#36551b}
+pre{font:12.5px/1.45 ui-monospace,monospace;background:#1f2a16;color:#e4eadf;border-radius:6px;padding:10px 12px;height:200px;overflow:auto;white-space:pre-wrap;margin:8px 0 0}
+</style>
+</head>
+<body>
+<header>
+ <h1>USB setup for a Pi Zero</h1>
+ <p>Set up Wi-Fi and watch the h-vault mirror install, with the Pi plugged into this computer. No network or screen needed.</p>
+</header>
+<main>
+
+<section id="s-connect">
+ <h2>1. Plug it in</h2>
+ <p id="nosupport" class="warn" hidden>This page needs Chrome or Edge on a computer (they can talk to USB serial ports; Firefox and Safari can't).</p>
+ <ol>
+  <li>Write the h-vault mirror Pi image to its SD card and put the card in.</li>
+  <li>Plug a USB cable into the Zero's port marked <b>USB</b> (the middle one, not PWR) and into this computer. That also powers it.</li>
+  <li>Wait about a minute for it to start, then press Connect and pick the "Gadget Serial" port.</li>
+ </ol>
+ <button id="connect"><svg viewBox="0 0 24 24"><path d="M10 7v10"/><path d="M14 7v10"/><path d="M6 7h12v4a6 6 0 0 1-12 0Z"/><path d="M12 17v4"/></svg>Connect</button>
+ <p class="err" id="cerr"></p>
+</section>
+
+<section id="s-status" hidden>
+ <h2>2. Your Pi</h2>
+ <dl>
+  <dt>Name</dt><dd id="hostname"></dd>
+  <dt>Wi-Fi</dt><dd id="wifi"></dd>
+  <dt>Address</dt><dd id="ips"></dd>
+  <dt>Mirror</dt><dd id="state"></dd>
+ </dl>
+ <p id="ready" hidden><button id="open"><svg viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>Open the setup page</button>
+  <span class="hint">You can unplug it from this computer now and power it from any USB charger; it keeps running on Wi-Fi.</span></p>
+</section>
+
+<section id="s-wifi" hidden>
+ <h2>3. Wi-Fi</h2>
+ <button id="scan" class="ghost">Find networks</button>
+ <div id="nets"></div>
+ <div class="field"><b>Network name</b><input id="ssid" autocomplete="off" spellcheck="false"></div>
+ <div class="field"><b>Password</b><input id="psk" type="password" autocomplete="off"></div>
+ <div class="field"><b>Country</b>
+  <select id="country"><option value="GB">United Kingdom</option><option value="US">United States</option><option value="DE">Germany</option>
+  <option value="FR">France</option><option value="NL">Netherlands</option><option value="ES">Spain</option><option value="IT">Italy</option>
+  <option value="PL">Poland</option><option value="SE">Sweden</option><option value="IE">Ireland</option><option value="CA">Canada</option>
+  <option value="AU">Australia</option><option value="JP">Japan</option><option value="IN">India</option><option value="BR">Brazil</option></select>
+  <span class="hint">Wi-Fi rules differ by country; this picks the right channels.</span></div>
+ <button id="join">Connect to Wi-Fi</button>
+ <p class="err" id="werr"></p>
+</section>
+
+<section id="s-log" hidden>
+ <h2>Install progress</h2>
+ <pre id="log"></pre>
+</section>
+
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let port, writer, buf = '', setupUrl = '', nextId = 1;
+const waiting = new Map();
+
+if (!('serial' in navigator)) { $('nosupport').hidden = false; $('connect').disabled = true; }
+
+// One JSON request per line; each reply carries its request's id
+function ask(req, ms = 15000) {
+  const id = nextId++;
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => { waiting.delete(id); reject(new Error('the Pi did not answer')); }, ms);
+    waiting.set(id, (v) => { clearTimeout(t); resolve(v); });
+    writer.write(new TextEncoder().encode(JSON.stringify({ ...req, id }) + '\n'));
+  });
+}
+
+async function readLoop() {
+  const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += value;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch { continue; }
+      const w = waiting.get(msg.id);
+      waiting.delete(msg.id);
+      if (w) w(msg);
+    }
+  }
+}
+
+async function connect() {
+  $('cerr').textContent = '';
+  try {
+    // Linux's USB serial gadget: Netchip's ids for "Gadget Serial"
+    port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x0525, usbProductId: 0xa4a7 }, { usbVendorId: 0x0525, usbProductId: 0xa4a6 }] });
+    await port.open({ baudRate: 115200 });
+    writer = port.writable.getWriter();
+    readLoop().catch(() => {});
+    await refresh();
+    $('s-status').hidden = $('s-wifi').hidden = $('s-log').hidden = false;
+    $('connect').hidden = true;
+    setInterval(refresh, 4000);
+  } catch (e) {
+    if (e.name !== 'NotFoundError') $('cerr').textContent = `Couldn't connect: ${e.message}`;
+  }
+}
+
+async function refresh() {
+  try {
+    const s = await ask({ cmd: 'status' });
+    $('hostname').textContent = s.hostname;
+    $('wifi').textContent = s.wifi || 'Not connected';
+    $('ips').textContent = s.ips.join(', ') || 'None yet';
+    $('state').textContent = s.running ? 'Running' : s.installing ? 'Installing (this takes a while on a Zero)' : s.ips.length ? 'Waiting to install' : 'Waiting for Wi-Fi';
+    // Only ever open a plain LAN address on the setup port: the status comes from another device
+    setupUrl = /^http:\/\/[0-9.]+:8450\/$/.test(s.setup_url || '') ? s.setup_url : '';
+    $('ready').hidden = !(s.running && setupUrl);
+    const l = await ask({ cmd: 'log' });
+    $('log').textContent = l.lines.join('\n');
+    $('log').scrollTop = $('log').scrollHeight;
+  } catch (e) { /* unplugged or busy: try again next time */ }
+}
+
+async function scan() {
+  $('scan').disabled = true;
+  $('nets').textContent = 'Looking...';
+  try {
+    const r = await ask({ cmd: 'networks' }, 40000);
+    $('nets').textContent = r.networks.length ? '' : 'None found.';
+    for (const n of r.networks) {
+      const d = document.createElement('div');
+      d.className = 'net';
+      d.innerHTML = '<span></span><span class="hint"></span>';
+      d.children[0].textContent = n.ssid;
+      d.children[1].textContent = `${n.signal}%${n.secure ? '' : ', open'}`;
+      d.onclick = () => { document.querySelectorAll('.net').forEach((x) => x.classList.toggle('sel', x === d)); $('ssid').value = n.ssid; $('psk').focus(); };
+      $('nets').append(d);
+    }
+  } catch (e) { $('nets').textContent = e.message; }
+  $('scan').disabled = false;
+}
+
+async function join() {
+  $('werr').textContent = '';
+  if (!$('ssid').value.trim()) return ($('werr').textContent = 'Pick or type a network name.');
+  $('join').disabled = true;
+  $('join').textContent = 'Connecting...';
+  try {
+    const r = await ask({ cmd: 'wifi', ssid: $('ssid').value.trim(), psk: $('psk').value, country: $('country').value }, 120000);
+    if (r.error) $('werr').textContent = r.error;
+    else { $('psk').value = ''; await refresh(); }
+  } catch (e) { $('werr').textContent = e.message; }
+  $('join').disabled = false;
+  $('join').textContent = 'Connect to Wi-Fi';
+}
+
+$('connect').onclick = connect;
+$('scan').onclick = scan;
+$('join').onclick = join;
+$('open').onclick = () => window.open(setupUrl, '_blank', 'noopener');
+</script>
+</body>
+</html>

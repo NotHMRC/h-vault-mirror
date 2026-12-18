@@ -1,0 +1,27 @@
+[package]
+name = "hvm-installer"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Installs h-vault-mirror on a computer on your network, over SSH"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+tar = "0.4"
+flate2 = "1"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+ssh2 = { version = "0.9", features = ["vendored-openssl"] }
+if-addrs = "0.13"
+dns-lookup = "2"
+base64 = "0.22"
+dirs = "6"
+color-eyre = "0.6"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

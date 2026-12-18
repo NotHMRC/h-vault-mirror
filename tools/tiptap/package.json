@@ -1,0 +1,1 @@
+{"name":"hvm-tiptap","private":true,"type":"module","dependencies":{"@tiptap/core":"^3.35.2","@tiptap/extension-image":"^3.35.2","@tiptap/starter-kit":"^3.35.2"}}

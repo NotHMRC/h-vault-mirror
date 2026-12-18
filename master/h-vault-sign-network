@@ -1,0 +1,168 @@
+#!/usr/bin/python3 -I
+"""Publish the network's signed settings for h-vault-mirror installs.
+
+Runs on the hub (the network owner's mirror) after every listing rebuild. Writes <static>/_hidden/network.json:
+{"data": "<the settings, as a JSON string>", "sig": "<Ed25519 signature of data, base64>"}. One file, replaced
+atomically, so a reader can never see new settings with an old signature. Every h-vault-mirror install fetches it every
+30 minutes and only accepts it if the signature checks out against the public key built into the kit, so nobody else
+can change the mirror list.
+
+data holds:
+  mirrors.txt, intro.html, logo.html   the hub's files, as-is (installs never edit their own copies)
+  files_sha256                         SHA-256 of the hub's /_hidden/files.json, so installs can fetch that list from
+                                       any mirror and still know it's the real one
+  popular                              file paths in download-priority order (most popular phones first)
+  signed_at                            milliseconds; installs refuse anything older than what they already have
+
+Also writes <static>/_hidden/network-files.json, a copy of the file list it signed (files_sha256), first. Every
+install passes both files on, so a new install can start from any mirror, even with the hub down.
+
+  h-vault-sign-network --init                  make the signing key (once); prints the public key to put in the kit
+  h-vault-sign-network --init-backup FILE      make a backup key in FILE (keep it offline, NOT on the hub); prints its
+                                               public key, which the kit also trusts
+Other options: --fetch URL DIR, --key FILE, --dir DIR.
+"""
+import base64, hashlib, json, os, sys, tempfile, time
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization
+
+CONFIG = os.path.expanduser('~/.config/h-vault')
+KEY = os.path.join(CONFIG, 'network-signing.key')        # 32-byte raw seed, mode 600, never leaves this machine
+STATIC = os.environ.get('H_VAULT_STATIC', '/srv/h-vault-static')
+ORDER = os.path.expanduser('~/.local/share/h-vault/fetch-order.tsv')
+HUB = 'https://h-vault.toaster.quest'
+
+
+def public_b64(key):
+    raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return base64.b64encode(raw).decode()
+
+
+def init_backup(path):
+    seed = os.urandom(32)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        f.write(base64.b64encode(seed).decode() + '\n')
+    print('Backup public key (put this in app/hvm.py in NETWORK_KEYS):')
+    print(public_b64(Ed25519PrivateKey.from_private_bytes(seed)))
+
+
+def load_key(path):
+    with open(path, 'rb') as f:
+        raw = f.read()
+    return Ed25519PrivateKey.from_private_bytes(raw if len(raw) == 32 else base64.b64decode(raw.strip()))
+
+
+def fetch(origin, out):
+    """Unpack the network's last signed settings and file list from a mirror into out/, ready to edit and re-sign."""
+    import urllib.request
+    get = lambda p: urllib.request.urlopen(urllib.request.Request(origin.rstrip('/') + p, headers={'User-Agent': 'h-vault-sign-network'}), timeout=120).read()
+    bundle = json.loads(json.loads(get('/_hidden/network.json'))['data'])
+    files_raw = get('/_hidden/network-files.json')
+    if hashlib.sha256(files_raw).hexdigest() != bundle['files_sha256']:
+        sys.exit('that mirror\'s network-files.json does not match its network.json; try another mirror')
+    os.makedirs(os.path.join(out, '_hidden'), exist_ok=True)
+    for name in ('mirrors.txt', 'intro.html', 'logo.html'):
+        with open(os.path.join(out, name), 'w', encoding='utf-8') as f:
+            f.write(bundle[name])
+    with open(os.path.join(out, '_hidden', 'files.json'), 'wb') as f:
+        f.write(files_raw)
+    with open(os.path.join(out, 'popular.txt'), 'w') as f:
+        f.write('\n'.join(bundle['popular']) + '\n')
+    print(f'fetched into {out}: edit mirrors.txt or intro.html there, then sign with --key BACKUP-FILE --dir {out}')
+
+
+def init():
+    if os.path.exists(KEY):
+        sys.exit(f'{KEY} already exists. Delete it yourself first if you really want a new key (every install will '
+                 'then reject the network until it gets the new public key).')
+    seed = os.urandom(32)
+    fd = os.open(KEY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'wb') as f:
+        f.write(seed)
+    print('Public key (put this in app/hvm.py as NETWORK_KEY):')
+    print(public_b64(Ed25519PrivateKey.from_private_bytes(seed)))
+
+
+def read(name):
+    try:
+        with open(os.path.join(CONFIG, name), encoding='utf-8') as f:
+            return f.read()
+    except FileNotFoundError:
+        return ''
+
+
+def popular(files):
+    """Paths in the order the hub fetched them (most popular phones first), then everything else."""
+    order = []
+    if os.path.exists(os.path.join(CONFIG, 'popular.txt')):        # signing from a --fetch folder
+        with open(os.path.join(CONFIG, 'popular.txt')) as f:
+            order = [p for p in f.read().split('\n') if p in files]
+        seen = set(order)
+        return order + sorted(p for p in files if p not in seen)
+    try:
+        with open(ORDER, encoding='utf-8') as f:
+            for line in f:
+                if line.startswith('#') or not line.strip():
+                    continue
+                url = line.split('\t')[0]
+                path = url.split('://', 1)[-1]
+                if path in files:
+                    order.append(path)
+    except FileNotFoundError:
+        pass
+    seen = set(order)
+    return order + sorted(p for p in files if p not in seen)
+
+
+def write(path, data):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.network-')
+    with os.fdopen(fd, 'wb') as f:
+        f.write(data)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def main():
+    global CONFIG, STATIC
+    args = sys.argv[1:]
+    if args == ['--init']:
+        return init()
+    if len(args) == 2 and args[0] == '--init-backup':
+        return init_backup(args[1])
+    if len(args) == 3 and args[0] == '--fetch':
+        return fetch(args[1], args[2])
+    key_path = KEY
+    while args:
+        if args[0] == '--key' and len(args) > 1:
+            key_path, args = args[1], args[2:]
+        elif args[0] == '--dir' and len(args) > 1:
+            CONFIG = STATIC = args[1]
+            args = args[2:]
+        else:
+            sys.exit(__doc__)
+    key = load_key(key_path)
+    hidden = os.path.join(STATIC, '_hidden')
+    with open(os.path.join(hidden, 'files.json'), 'rb') as f:
+        files_raw = f.read()
+    files = json.loads(files_raw)['files']
+    bundle = {
+        'format': 1,
+        'signed_at': int(time.time() * 1000),
+        'hub': HUB,
+        'mirrors.txt': read('mirrors.txt'),
+        'intro.html': read('intro.html'),
+        'logo.html': read('logo.html'),
+        'files_sha256': hashlib.sha256(files_raw).hexdigest(),
+        'popular': popular(files),
+    }
+    data = json.dumps(bundle, separators=(',', ':'), ensure_ascii=False)
+    sig = base64.b64encode(key.sign(data.encode())).decode()
+    out = json.dumps({'data': data, 'sig': sig}, separators=(',', ':'), ensure_ascii=False).encode()
+    write(os.path.join(hidden, 'network-files.json'), files_raw)    # first: network.json must never point at a missing list
+    write(os.path.join(hidden, 'network.json'), out)
+    print(f'signed network.json: {len(bundle["popular"])} files, {len(out)} bytes')
+
+
+if __name__ == '__main__':
+    main()

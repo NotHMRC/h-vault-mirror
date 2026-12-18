@@ -1,0 +1,24 @@
+[23-Dec-2011 12:54:09] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 12:54:09] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:17:01] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:17:01] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:17:02] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:17:02] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:17:03] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:17:03] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:17:21] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:17:21] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:17:25] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:17:25] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:17:28] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:17:28] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:21:23] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:21:23] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:22:43] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:22:43] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:23:45] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:23:45] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:24:54] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:24:54] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:26:42] PHP Warning:  Unexpected character in input:  '' (ASCII=16) state=1 in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173
+[23-Dec-2011 13:26:42] PHP Parse error:  syntax error, unexpected T_STRING in /home/htcdev/public_html/downloads/HTCOpenSenseSDKv1.0.zip on line 173

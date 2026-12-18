@@ -1,0 +1,93 @@
+#!/usr/bin/python3 -I
+"""Repack one HTC archive as <name>.tar.zst for "fast mode": repack-zst IN OUT.tar.zst [level]
+Streams only (nothing is unpacked to disk, nothing inside is run). The result is a tar with the same members; members
+that were themselves .tar.gz/.tgz become plain .tar, so zstd can compress the source properly. Prints JSON.
+
+Deterministic: the same archive gives the same bytes on any machine running the same zstd (h-vault-mirror's image),
+whatever its timezone or CPU count, so a mirror can make a fast copy itself and check it against the signed SHA-256
+instead of downloading it. Zip times are read as UTC. zstd uses all the cores (-T0): in its multi-threaded mode the
+output is the same for any number of threads (tested 1, 2, 4 and 8 on 2026-12-17), unlike its single-threaded mode."""
+import calendar, gzip, hashlib, json, os, re, subprocess, sys, tarfile, time, zipfile, zlib
+BUF = 1 << 20
+
+
+class Tee:
+    """Copies a stream of known length and hashes it."""
+    def __init__(self, f): self.f, self.h, self.n = f, hashlib.sha256(), 0
+    def read(self, n=-1):
+        b = self.f.read(n); self.h.update(b); self.n += len(b); return b
+
+
+def members(path):
+    """(name, mtime, mode, size, opener, link) for each file; openers may be called more than once. Symlinks and hard
+    links in tars come with opener None and link = their TarInfo, and are copied as links."""
+    if path.endswith('.zip'):
+        z = zipfile.ZipFile(path)
+        for i in z.infolist():
+            if not i.is_dir():
+                yield i.filename, calendar.timegm(i.date_time), (i.external_attr >> 16) & 0o777 or 0o644, i.file_size, (lambda i=i: z.open(i)), None
+    else:
+        t = tarfile.open(path, 'r:*')
+        for m in t:
+            if m.isreg():
+                yield m.name, m.mtime, m.mode, m.size, (lambda m=m: t.extractfile(m)), None
+            elif m.issym() or m.islnk():
+                yield m.name, m.mtime, m.mode, 0, None, m
+            elif not m.isdir():
+                raise SystemExit(f'unsupported member type in {path}: {m.name}')
+
+
+def main(src, dst, level='19'):
+    t0, raw, parts = time.time(), 0, []
+    out = open(dst + '.part', 'wb')
+    z = subprocess.Popen(['zstd', f'-{level}', '--long=27', '-T0', '-q', '-c'], stdin=subprocess.PIPE, stdout=out)
+    tar = tarfile.open(fileobj=z.stdin, mode='w|', format=tarfile.PAX_FORMAT)
+    empty = hashlib.sha256().hexdigest()
+    for name, mtime, mode, size, op, link in members(src):
+        if link:
+            ti = tarfile.TarInfo(name); ti.type, ti.linkname, ti.mtime, ti.mode = link.type, link.linkname, int(mtime), mode
+            ti.uid = ti.gid = 0; ti.uname = ti.gname = ''
+            tar.addfile(ti); parts.append([name, name, 0, empty])
+            continue
+        new, get = name, op
+        if re.search(r'\.(tar\.gz|tgz)$', name, re.I):
+            new = re.sub(r'\.(tar\.gz|tgz)$', '.tar', name, flags=re.I)
+            get = lambda op=op: gzip.GzipFile(fileobj=op())
+            gz_size = 0
+            try:
+                f = get()
+                while b := f.read(BUF):
+                    gz_size += len(b)
+                size = gz_size
+            except (EOFError, OSError, zlib.error):
+                new, get = name, op         # a damaged .tar.gz inside (as HTC published it): keep it as it is
+        ti = tarfile.TarInfo(new); ti.size, ti.mtime, ti.mode = size, int(mtime), mode
+        ti.uid = ti.gid = 0; ti.uname = ti.gname = ''
+        s = Tee(get()); tar.addfile(ti, s)
+        if s.n != size: raise SystemExit(f'short read: {name}')
+        raw += size; parts.append([name, new, size, s.h.hexdigest()])
+    tar.close(); z.stdin.close()
+    if z.wait(): raise SystemExit('zstd failed')
+    out.close()
+    # Read the finished file back and check every member's contents against what came out of HTC's archive
+    d = subprocess.Popen(['zstd', '-dc', '--long=27', dst + '.part'], stdout=subprocess.PIPE)
+    got = []
+    with tarfile.open(fileobj=d.stdout, mode='r|') as t:
+        for m in t:
+            if not m.isreg():
+                got.append([m.name, 0, empty]); continue
+            h = hashlib.sha256(); f = t.extractfile(m)
+            while b := f.read(BUF): h.update(b)
+            got.append([m.name, m.size, h.hexdigest()])
+    if got != [p[1:] for p in parts]: raise SystemExit('verify failed')
+    h = hashlib.sha256()
+    with open(dst + '.part', 'rb') as f:
+        while b := f.read(BUF): h.update(b)
+    st = os.stat(src); os.utime(dst + '.part', ns=(st.st_mtime_ns, st.st_mtime_ns)); os.replace(dst + '.part', dst)
+    ver = subprocess.run(['zstd', '-q', '-V'], capture_output=True, text=True).stdout.strip()
+    print(json.dumps({'src_size': st.st_size, 'size': os.path.getsize(dst), 'sha256': h.hexdigest(), 'raw': raw,
+                      'secs': round(time.time() - t0), 'members': len(parts), 'zstd': ver}))
+
+
+if __name__ == '__main__':
+    main(*sys.argv[1:])

@@ -1,0 +1,25 @@
+manifestVersion: 1
+id: h-vault-mirror
+category: networking
+name: H-VAULT mirror
+version: "0.1.0"
+tagline: Help keep HTC's phone kernel sources and tools online
+description: >-
+  Runs a mirror for H-VAULT, the archive of HTC's developer files (kernel sources, bootloader tools, RUUs) that HTC
+  no longer hosts reliably.
+
+
+  You pick how much space to give it. It downloads what the network is missing near you, checks every file against
+  the network's signed list, and swaps files over time as other mirrors fill the gaps. To share them publicly, pick
+  a free address: no domain, ports or router changes needed.
+developer: NotHMRC
+website: https://codeberg.org/NotHMRC/h-vault-mirror
+repo: https://codeberg.org/NotHMRC/h-vault-mirror
+support: https://codeberg.org/NotHMRC/h-vault-mirror/issues
+port: 8450
+path: /_setup/
+gallery: []
+dependencies: []
+releaseNotes: ""
+submitter: NotHMRC
+submission: https://codeberg.org/NotHMRC/h-vault-mirror

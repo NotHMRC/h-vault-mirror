@@ -1,0 +1,717 @@
+#!/usr/bin/python3 -I
+"""Join requests for the H-VAULT network, run on the hub next to h-vault-sign-network.
+
+A new public h-vault-mirror sends POST /_join/request when its first download is done. This server checks the mirror
+(it follows the signed network settings, has the right files, and how fast it is), then posts the request to a Discord
+channel with buttons. Only the network owner's clicks count. Accepting adds the mirror to mirrors.txt; the hub's
+rebuild then re-signs the settings, and every mirror lists the new one within 30 minutes.
+
+Routes (behind Caddy at https://<hub>/_join/):
+  POST /_join/request        from a mirror
+  GET  /_join/status/<id>    from a mirror, to see the answer
+  POST /_join/interactions   from Discord (the bot's Interactions Endpoint URL); signed by Discord
+
+Two can run: the hub's ("role": "hub"), and a backup on another mirror ("role": "backup", "peer" unset) for when the
+hub is down. Kits reach whichever is up through the h-vault Worker (https://h-vault.toaster.quest/_join/), which tries the
+hub first. The backup can't change the mirror list: it keeps the owner's Accept, with Discord's signature on it, and
+the hub collects those from it (GET /_join/export), checks Discord's signature itself, and adds the mirrors.
+
+Files (none of them are in the public repository):
+  ~/.config/h-vault/join.json          {"channel_id": "...", "owner_id": "...", "public_key": "<the app's public key>",
+                                        "role": "hub" or "backup", "peer": "https://<the backup>" (hub only)}
+  ~/.config/h-vault/join-bot-token     the bot token, mode 600, never printed
+  ~/.config/h-vault/join-cf-token      hub only: a Cloudflare API token that can edit Tunnels (account) and DNS (the zone
+                                       in "cf_zone"), for free addresses; join.json also has "cf_account", "cf_zone",
+                                       "free_domain" (e.g. toaster.quest)
+
+Free addresses: an install with no domain of its own asks for "hvm-<name>.<free_domain>". After the owner accepts, the
+hub makes a Cloudflare Tunnel and DNS record for it and hands the tunnel token to the install (only through its own
+request's status, which only it knows). The hub then checks the mirror through that address before listing it, and
+posts a Remove button that deletes the address, the tunnel and the list line.
+  ~/.local/share/h-vault/join-requests.json   the requests and their answers
+"""
+import base64, hashlib, hmac, html, http.client, http.server, ipaddress, json, math, os, random, re, secrets, socket, ssl
+import threading, time, urllib.error, urllib.parse, urllib.request
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+PORT = 8452
+CONFIG = os.path.expanduser('~/.config/h-vault')
+MIRRORS = os.path.join(CONFIG, 'mirrors.txt')
+STORE = os.path.expanduser('~/.local/share/h-vault/join-requests.json')
+STATIC = os.environ.get('H_VAULT_STATIC', '/srv/h-vault-static')
+UA = 'h-vault-join (+https://codeberg.org/NotHMRC/h-vault-mirror)'
+HOSTNAME = re.compile(r'^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$')
+SAFE_TEXT = re.compile(r'^[^|\r\n<>{}\[\]]*$')
+FREE_NAME = re.compile(r'^[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])$')
+XDA_PROFILE = re.compile(r'^https://(www\.)?xdaforums\.com/m/[a-z0-9_.-]+\.\d+/?$')
+PER_IP_HOUR, ALL_DAY = 3, 30
+
+lock = threading.Lock()
+recent = []            # (time, ip) of requests, for the rate limits
+name_checks = []       # (time, ip) of free-name lookups
+checking = threading.BoundedSemaphore(2)    # mirror checks at once (each can fetch up to 64 MB)
+
+
+def safe_text(s):
+    """One printable line with none of the characters mirrors.txt or Discord treat specially. (isprintable also rules
+    out the Unicode line and paragraph separators, which splitlines() would treat as new lines in mirrors.txt.)"""
+    return isinstance(s, str) and bool(SAFE_TEXT.match(s)) and s.isprintable() and len(s.splitlines()) <= 1
+
+
+def log(*a):
+    print(time.strftime('%Y-%m-%d %H:%M:%S'), *a, flush=True)
+
+
+def settings():
+    with open(os.path.join(CONFIG, 'join.json')) as f:
+        return json.load(f)
+
+
+def load_store():
+    try:
+        with open(STORE) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def save_store(d):
+    os.makedirs(os.path.dirname(STORE), exist_ok=True)
+    with open(STORE + '.tmp', 'w') as f:
+        json.dump(d, f, indent=1)
+    os.replace(STORE + '.tmp', STORE)
+
+
+NETWORK_KEYS = ['VyFk/mKzevfYawiM1mVtbzMEa8u7B0Sv720QOY4cutQ=', 'sRNkJN9Hsxubh5Ry2/mF906Vyxi5WiC0/KxUXqA/1YE=']
+
+
+def network_signed(outer):
+    """Was this network.json signed by the network (the hub's key or the backup key)?"""
+    sig, data = base64.b64decode(outer['sig']), outer['data'].encode()
+    for k in NETWORK_KEYS:
+        try:
+            Ed25519PublicKey.from_public_bytes(base64.b64decode(k)).verify(sig, data)
+            return True
+        except InvalidSignature:
+            pass
+    return False
+
+
+# ---------- checking a mirror ----------
+
+def allowed_ip(ip):
+    """A public internet address, and not one of the hub's own networks that happen to use public addresses (join.json
+    "local_networks", e.g. a home network numbered 203.0.113.0/24)."""
+    a = ipaddress.ip_address(ip.split('%')[0])
+    if a.version == 6:      # look through IPv4 hidden in IPv6, or ::ffff:10.0.0.1 would pass as 'global' elsewhere
+        inner = a.ipv4_mapped or (a.sixtofour if a.sixtofour else None) or (a.teredo[1] if a.teredo else None)
+        if inner:
+            a = inner
+    try:
+        local = [ipaddress.ip_network(n, strict=False) for n in settings().get('local_networks', [])]
+    except (OSError, ValueError):
+        local = []
+    return a.is_global and not any(a in n for n in local)
+
+
+def public_host(host):
+    """True if every address the name points at is on the public internet (so this can't be aimed at a LAN box)."""
+    try:
+        addrs = {a[4][0] for a in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)}
+    except socket.gaierror:
+        return False
+    return bool(addrs) and all(allowed_ip(a) for a in addrs)
+
+
+class _PublicHTTPS(http.client.HTTPSConnection):
+    """Checks the address it actually connected to, so a name that points somewhere public when checked and at this
+    network a moment later (DNS rebinding) still can't make the hub fetch from inside."""
+    def connect(self):
+        http.client.HTTPConnection.connect(self)            # just the TCP connection: check before saying anything
+        if not allowed_ip(self.sock.getpeername()[0]):
+            self.sock.close()
+            raise OSError('not a public address')
+        self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+
+
+class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PublicHTTPS, req, context=ssl.create_default_context())
+
+
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None             # a redirect becomes an HTTPError: mirrors are checked at their own address only
+
+
+OPENER = urllib.request.build_opener(_PublicHTTPSHandler, _NoRedirects)
+
+
+def get(url, limit, timeout=30, method='GET'):
+    if urllib.parse.urlsplit(url).scheme != 'https':
+        raise urllib.error.URLError('https only')
+    req = urllib.request.Request(url, method=method, headers={'User-Agent': UA})
+    end = time.monotonic() + timeout * 4        # the socket timeout alone lets a slow trickle run on
+    out, got = [], 0
+    with OPENER.open(req, timeout=timeout) as r:
+        while method == 'GET' and got < limit:
+            if time.monotonic() > end:
+                raise TimeoutError('too slow')
+            block = r.read(min(65536, limit - got))
+            if not block:
+                break
+            out.append(block)
+            got += len(block)
+        return r, b''.join(out)
+
+
+def check_mirror(origin):
+    """What a human needs to decide. Raises ValueError with a reason the mirror's owner can act on."""
+    host = urllib.parse.urlsplit(origin).hostname
+    if not public_host(host):
+        raise ValueError(f"{host} doesn't point at a public internet address.")
+    try:
+        _, raw = get(origin + '/_hidden/network.json', 1 << 20)
+        outer = json.loads(raw)
+        if not network_signed(outer):
+            raise InvalidSignature
+    except urllib.error.HTTPError as e:
+        if e.code in (301, 302, 307, 308):
+            raise ValueError(f'{origin} keeps redirecting. Behind Cloudflare? Set SSL/TLS to "Full (strict)", not "Flexible".')
+        raise ValueError(f'{origin} answered HTTP {e.code} for the network settings.')
+    except (urllib.error.URLError, OSError) as e:
+        raise ValueError(f"Couldn't reach {origin} over HTTPS. Check the domain points at "
+                         'the mirror and ports 80 and 443 are forwarded to it.')
+    except (ValueError, KeyError, InvalidSignature):
+        raise ValueError(f"{origin} isn't serving the network's signed settings; is it an h-vault-mirror?")
+    with open(os.path.join(STATIC, '_hidden', 'network-files.json')) as f:      # the network's list, as last signed
+        ours = json.load(f)['files']
+    try:
+        _, raw = get(origin + '/_hidden/files.json', 64 << 20, timeout=60)
+        theirs = json.loads(raw)['files']
+        same = [p for p, v in theirs.items() if p in ours and isinstance(v, list) and len(v) > 2 and ours[p][2] == v[2]]
+    except Exception:
+        raise ValueError(f"{origin} isn't serving a readable list of its files.")
+    if not same:
+        raise ValueError("The mirror doesn't have any of the network's files yet.")
+    # Spot-check a few: the listed size must be what's really served
+    bad = 0
+    for p in random.sample(same, min(3, len(same))):
+        try:
+            r, _ = get(origin + '/' + urllib.parse.quote(p), 0, method='HEAD')
+            size = int(r.headers.get('Content-Length', -1))
+            if size < 0 and ours[p][0] <= 32 << 20:
+                # Cloudflare sends web pages without a length (it compresses them on the fly): count the bytes instead
+                _, body = get(origin + '/' + urllib.parse.quote(p), ours[p][0] + 1)
+                size = len(body)
+            bad += size != ours[p][0]
+        except (urllib.error.URLError, OSError):
+            bad += 1
+    if bad:
+        raise ValueError(f'{bad} of the files it lists could not be downloaded at the right size.')
+    t = time.monotonic()
+    try:
+        _, data = get(origin + '/_hidden/speedtest.bin', 4 << 20, timeout=60)
+    except (urllib.error.URLError, OSError):
+        raise ValueError(f"{origin} didn't serve the speed test file.")
+    mbps = len(data) * 8 / max(time.monotonic() - t, 0.001) / 1e6
+    dl = sum(1 for p in same if p.startswith('dl4.htc.com/'))
+    size = sum(ours[p][0] for p in same)
+    return {'files': len(same), 'dlfiles': dl, 'gb': round(size / 1e9, 1), 'mbps': round(mbps, 1),
+            'website': any(p.startswith('www.htcdev.com/') for p in same)}
+
+
+# ---------- Discord ----------
+
+def discord(method, path, body=None):
+    with open(os.path.join(CONFIG, 'join-bot-token')) as f:
+        token = f.read().strip()
+    req = urllib.request.Request('https://discord.com/api/v10' + path, method=method,
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={'Authorization': f'Bot {token}', 'Content-Type': 'application/json',
+                                          'User-Agent': 'DiscordBot (https://codeberg.org/NotHMRC/h-vault-mirror, 1)'})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read() or b'{}')
+
+
+def describe(rq):
+    c = rq['check']
+    if rq.get('free'):
+        lines = [f"**{rq['label']}** wants to join with a **free address**: {rq['origin']}",
+                 f"Says it has {c['files']} files ({c['dlfiles']} source files, {c['gb']} GB). Accept makes the address "
+                 "and a Cloudflare Tunnel for it; it's checked through them before it's listed."]
+    else:
+        lines = [f"**{rq['label']}** wants to join: {rq['origin']}",
+                 f"Has {c['files']} of the network's files ({c['dlfiles']} source files, {c['gb']} GB"
+                 f"{', with the website' if c['website'] else ', no website'}); {c['mbps']} Mbit/s from the hub."]
+    if rq.get('description'):
+        lines.append(f"Description: {rq['description']}")
+    if rq.get('xda_url'):
+        lines.append(f"XDA: **{rq['xda_name']}** {rq['xda_url']}\nTheir profile should show the code `{rq['xda_code']}`.")
+    else:
+        lines.append('No XDA profile given.')
+    return '\n'.join(lines)
+
+
+def buttons(rid, xda):
+    row = [{'type': 2, 'style': 3, 'label': 'Accept (XDA verified)', 'custom_id': f'hvj:xda:{rid}'}] if xda else []
+    row += [{'type': 2, 'style': 3 if not xda else 2, 'label': 'Accept' + (' (no XDA)' if xda else ''),
+             'custom_id': f'hvj:ok:{rid}'},
+            {'type': 2, 'style': 4, 'label': 'Deny', 'custom_id': f'hvj:no:{rid}'}]
+    return [{'type': 1, 'components': row}]
+
+
+def add_to_list(rq, verified):
+    desc = rq.get('description') or ''
+    who = f"operated by {rq['xda_name']} (XDA)" if verified else ''
+    middle = ' - '.join(x for x in (desc, who) if x)
+    line = (f"{rq['label']} | {rq['origin']} | {{{{std1}}}}{' - ' + middle if middle else ''} - {{{{std2}}}} | "
+            f"{max(1, round(rq['check']['mbps']))}")
+    with open(MIRRORS, encoding='utf-8') as f:
+        lines = f.read().split('\n')
+    if any(f"| {rq['origin']} |" in l or l.rstrip().endswith(f"| {rq['origin']}") for l in lines):
+        return
+    # After the last real mirror, before the blank line and the [virtual] section
+    last = max(i for i, l in enumerate(lines) if l.strip() and not l.startswith('#') and not l.startswith('[')
+               and (i == 0 or not any(x.startswith('[') for x in lines[:i])))
+    lines.insert(last + 1, line)
+    with open(MIRRORS + '.tmp', 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines))
+    os.replace(MIRRORS + '.tmp', MIRRORS)       # h-vault-config.path sees this, rebuilds and re-signs
+
+
+# ---------- free addresses (Cloudflare Tunnel + DNS on the network owner's account) ----------
+
+def cf(method, path, body=None):
+    with open(os.path.join(CONFIG, 'join-cf-token')) as f:
+        token = f.read().strip()
+    req = urllib.request.Request('https://api.cloudflare.com/client/v4' + path, method=method,
+                                 data=None if body is None else json.dumps(body).encode(),
+                                 headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            d = json.load(r)
+    except urllib.error.HTTPError as e:
+        d = json.load(e)
+    if not d.get('success'):
+        raise RuntimeError(f"Cloudflare said no: {[x.get('message') for x in d.get('errors') or []]}")
+    return d['result']
+
+
+def free_host(name):
+    return f"hvm-{name}.{settings().get('free_domain', 'toaster.quest')}"
+
+
+def name_taken(name):
+    host = free_host(name)
+    if any(rq.get('free') == name and rq['status'] in ('pending', 'accepted') for rq in load_store().values()):
+        return True
+    with open(MIRRORS, encoding='utf-8') as f:
+        if f'https://{host}' in f.read():
+            return True
+    try:
+        return bool(cf('GET', f"/zones/{settings()['cf_zone']}/dns_records?name={host}"))
+    except (OSError, RuntimeError, KeyError):
+        return False        # can't tell: the DNS step will refuse if it really exists
+
+
+def setup_free(rid):
+    """Hub, after Accept: make the tunnel and DNS record, then wait for the install to come up through it."""
+    cfg = settings()
+    with lock:
+        rq = load_store()[rid]
+    acc, zone, host = cfg['cf_account'], cfg['cf_zone'], free_host(rq['free'])
+    t = cf('POST', f'/accounts/{acc}/cfd_tunnel', {'name': f"hvm-{rq['free']}", 'config_src': 'cloudflare'})
+    cf('PUT', f"/accounts/{acc}/cfd_tunnel/{t['id']}/configurations",
+       {'config': {'ingress': [{'hostname': host, 'service': 'http://localhost:8459'}, {'service': 'http_status:404'}]}})
+    d = cf('POST', f'/zones/{zone}/dns_records', {'type': 'CNAME', 'name': host, 'content': f"{t['id']}.cfargotunnel.com",
+                                                   'proxied': True, 'comment': f'h-vault-mirror free address ({rid})'})
+    token = cf('GET', f"/accounts/{acc}/cfd_tunnel/{t['id']}/token")
+    with lock:
+        store = load_store()
+        store[rid].update(tunnel_id=t['id'], dns_id=d['id'], tunnel_token=token, live=False)
+        save_store(store)
+    log('free address made:', host)
+    threading.Thread(target=wait_live, args=(rid,), daemon=True).start()
+
+
+def wait_live(rid):
+    """Check the new mirror through its free address (every 2 minutes, for up to 2 hours), then list it."""
+    last = 'it never answered'
+    for _ in range(60):
+        time.sleep(120)
+        with lock:
+            rq = load_store().get(rid)
+        if not rq or rq['status'] != 'accepted':
+            return
+        try:
+            check = check_mirror(rq['origin'])
+        except ValueError as e:
+            last = str(e)
+            log('free address not up yet:', rq['origin'], last)
+            continue
+        except Exception as e:
+            last = f'{type(e).__name__}: {e}'
+            log('free address not up yet:', rq['origin'], last)
+            continue
+        with lock:
+            store = load_store()
+            store[rid].update(check=check, live=True)
+            save_store(store)
+            add_to_list(store[rid], bool(store[rid].get('xda_verified')))
+        post_note(rid, f"**{rq['label']}** is live at {rq['origin']} and on the list ({check['files']} files, "
+                       f"{check['mbps']} Mbit/s).")
+        return
+    post_note(rid, f"**{rq['label']}** ({rq['origin']}) didn't come up within 2 hours: {last}")
+
+
+def post_note(rid, text):
+    cfg = settings()
+    try:
+        discord('POST', f"/channels/{cfg['channel_id']}/messages",
+                {'content': text, 'allowed_mentions': {'parse': []}, 'flags': 4, 'components': [{'type': 1, 'components': [
+                    {'type': 2, 'style': 4, 'label': 'Remove this mirror', 'custom_id': f'hvj:rm:{rid}'}]}]})
+    except Exception as e:
+        log('discord note failed:', e)
+
+
+def remove_mirror(rq):
+    """Take a mirror off the list; for a free address also delete its DNS record and tunnel."""
+    with open(MIRRORS, encoding='utf-8') as f:
+        lines = f.read().split('\n')
+    kept = [l for l in lines if f"| {rq['origin']} |" not in l and not l.rstrip().endswith(f"| {rq['origin']}")]
+    if len(kept) != len(lines):
+        with open(MIRRORS + '.tmp', 'w', encoding='utf-8') as f:
+            f.write('\n'.join(kept))
+        os.replace(MIRRORS + '.tmp', MIRRORS)
+    cfg = settings()
+    if rq.get('dns_id'):
+        try:
+            cf('DELETE', f"/zones/{cfg['cf_zone']}/dns_records/{rq['dns_id']}")
+        except Exception as e:
+            log('DNS delete failed:', e)
+    if rq.get('tunnel_id'):
+        try:
+            cf('DELETE', f"/accounts/{cfg['cf_account']}/cfd_tunnel/{rq['tunnel_id']}/connections")
+        except Exception:
+            pass
+        try:
+            cf('DELETE', f"/accounts/{cfg['cf_account']}/cfd_tunnel/{rq['tunnel_id']}")
+        except Exception as e:
+            log('tunnel delete failed:', e)
+    rq.pop('tunnel_token', None)
+
+
+# ---------- HTTP ----------
+
+def new_request(body, ip):
+    free = str(body.get('free_name', '')).strip().lower()
+    if free:
+        if not FREE_NAME.fullmatch(free):
+            raise ValueError('a free address name is 3 to 30 letters, digits or dashes')
+        if settings().get('role', 'hub') == 'hub' and name_taken(free):
+            raise ValueError(f'{free_host(free)} is taken; pick another name')
+        body = dict(body, origin=f'https://{free_host(free)}')
+    origin = str(body.get('origin', ''))
+    u = urllib.parse.urlsplit(origin)
+    host = (u.hostname or '').lower()
+    if u.scheme != 'https' or u.path not in ('', '/') or u.port or not HOSTNAME.match(host):
+        raise ValueError('origin must be https://<domain name>')
+    origin = f'https://{host}'
+    label, desc = str(body.get('label', '')).strip(), str(body.get('description', '')).strip()
+    if not (2 <= len(label) <= 40 and safe_text(label)) or len(desc) > 160 or not safe_text(desc):
+        raise ValueError('bad name or description')
+    xda_url, xda_name = str(body.get('xda_url', '')).strip(), str(body.get('xda_name', '')).strip()
+    xda_code = str(body.get('xda_code', '')).strip()
+    if xda_url and not (XDA_PROFILE.fullmatch(xda_url.lower()) and 2 <= len(xda_name) <= 50 and safe_text(xda_name)
+                        and re.fullmatch(r'HVM-[A-Z0-9]{6}', xda_code)):
+        raise ValueError('bad XDA details')
+    # A secret only the installing mirror knows: the free address's tunnel token is only given out with it
+    status_key = str(body.get('status_key', ''))
+    if status_key and not re.fullmatch(r'[A-Za-z0-9_-]{20,64}', status_key):
+        raise ValueError('bad status key')
+    with lock:
+        store = load_store()
+        for rid, rq in store.items():
+            if rq['origin'] == origin and rq['status'] in ('pending', 'accepted'):
+                return {'status': rq['status'], 'id': rid}
+        now = time.time()
+        recent[:] = [(t, i) for t, i in recent if now - t < 86400]
+        if sum(1 for t, i in recent if i == ip and now - t < 3600) >= PER_IP_HOUR or len(recent) >= ALL_DAY:
+            raise PermissionError('Too many join requests; try again later.')
+        recent.append((now, ip))
+    if free and not status_key:
+        raise ValueError('please update h-vault-mirror and try again')
+    if free:            # nothing to check yet: it can only be reached once its address exists, after Accept
+        check = {'files': int(body.get('files') or 0), 'dlfiles': int(body.get('dlfiles') or 0),
+                 'gb': round(float(body.get('gb') or 0), 1), 'mbps': 0, 'website': True, 'self_reported': True}
+    else:
+        if not checking.acquire(timeout=30):
+            raise PermissionError('busy, try again in a minute')
+        try:
+            check = check_mirror(origin)
+        finally:
+            checking.release()
+    rid = secrets.token_urlsafe(9)
+    rq = {'origin': origin, 'label': label, 'description': desc, 'xda_url': xda_url, 'xda_name': xda_name, 'free': free,
+          'xda_code': xda_code, 'check': check, 'status': 'pending', 'at': int(time.time()),
+          'version': str(body.get('version', ''))[:20],
+          'status_key_hash': hashlib.sha256(status_key.encode()).hexdigest() if status_key else ''}
+    cfg = settings()
+    msg = discord('POST', f"/channels/{cfg['channel_id']}/messages",
+                  {'content': describe(rq), 'components': buttons(rid, bool(xda_url)), 'allowed_mentions': {'parse': []},
+                   'flags': 4})       # no link previews
+    rq['message_id'] = msg.get('id')
+    with lock:
+        store = load_store()
+        store[rid] = rq
+        save_store(store)
+    log('join request', rid, origin)
+    return {'status': 'pending', 'id': rid, 'message': 'Sent to the network owner.'}
+
+
+def interaction(body, proof=None):
+    cfg = settings()
+    if body.get('type') == 1:
+        return {'type': 1}                                        # Discord's ping
+    if body.get('type') != 3:
+        return {'type': 4, 'data': {'content': 'Nothing to do here.', 'flags': 64}}
+    user = (body.get('member') or {}).get('user') or body.get('user') or {}
+    if user.get('id') != cfg['owner_id']:
+        return {'type': 4, 'data': {'content': 'Only the network owner can answer join requests.', 'flags': 64}}
+    try:
+        _, action, rid = body['data']['custom_id'].split(':')
+    except (KeyError, ValueError):
+        return {'type': 4, 'data': {'content': 'Unknown button.', 'flags': 64}}
+    hub = cfg.get('role', 'hub') == 'hub'
+    if action == 'rm':
+        if not hub:
+            return {'type': 4, 'data': {'content': 'The hub is down; try again when it is back.', 'flags': 64}}
+        with lock:
+            store = load_store()
+            rq = store.get(rid)
+            if not rq or rq['status'] != 'accepted':
+                return {'type': 4, 'data': {'content': 'That mirror is not on the list.', 'flags': 64}}
+            remove_mirror(rq)
+            rq.update(status='removed', answered=int(time.time()))
+            save_store(store)
+        log('removed', rid, rq['origin'])
+        return {'type': 7, 'data': {'content': f"Removed **{rq['label']}** ({rq['origin']}) from the list"
+                                               + (', and deleted its address and tunnel.' if rq.get('free') else '.'),
+                                    'components': [], 'allowed_mentions': {'parse': []}}}
+    with lock:
+        store = load_store()
+        rq = store.get(rid)
+        if not rq or rq['status'] != 'pending':
+            return {'type': 4, 'data': {'content': 'That request was already answered.', 'flags': 64}}
+        if action in ('ok', 'xda'):
+            rq.update(status='accepted', xda_verified=action == 'xda')
+            if hub and rq.get('free'):
+                outcome = ('Accepted' + (' (XDA verified)' if action == 'xda' else '') +
+                           ': making its address now; it goes on the list once it answers through it.')
+                threading.Thread(target=setup_free_safe, args=(rid,), daemon=True).start()
+            elif hub:
+                add_to_list(rq, action == 'xda')
+                outcome = 'Accepted' + (' (XDA verified)' if action == 'xda' else '') + ': added to mirrors.txt.'
+            else:
+                rq['proof'] = proof
+                outcome = ('Accepted' + (' (XDA verified)' if action == 'xda' else '') +
+                           '. The hub is down, so it goes on the list when the hub is back.')
+        else:
+            rq['status'] = 'denied'
+            outcome = 'Denied.'
+        rq['answered'] = int(time.time())
+        save_store(store)
+    log('join answer', rid, rq['status'])
+    remove = [{'type': 1, 'components': [{'type': 2, 'style': 4, 'label': 'Remove this mirror', 'custom_id': f'hvj:rm:{rid}'}]}]
+    return {'type': 7, 'data': {'content': describe(rq) + f'\n\n**{outcome}**',
+                                'components': remove if rq['status'] == 'accepted' and hub and not rq.get('free') else [],
+                                'allowed_mentions': {'parse': []}}}
+
+
+def setup_free_safe(rid):
+    try:
+        setup_free(rid)
+    except Exception as e:
+        log('free address failed:', rid, e)
+        with lock:
+            store = load_store()
+            store[rid].update(status='pending', error=str(e))
+            save_store(store)
+        post_note(rid, f"Couldn't make the free address for request {rid}: {e}")
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    server_version = 'h-vault-join'
+    timeout = 60                # a client that stops sending must not hold a thread for ever
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def send(self, code, body):
+        data = json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def body(self):
+        return self.rfile.read(max(0, min(int(self.headers.get('Content-Length') or 0), 65536)))
+
+    def client(self):
+        # Through the h-vault Worker, every request comes from Cloudflare: the Worker passes the real address on
+        return (self.headers.get('X-HVJ-Client') or self.headers.get('CF-Connecting-IP')
+                or self.headers.get('X-Forwarded-For', '').split(',')[0].strip())
+
+    def do_GET(self):
+        u = urllib.parse.urlsplit(self.path)
+        if u.path == '/_join/ip':
+            # Lets a mirror learn its own public address (it uses this to tell whether it sits behind a home router).
+            # The same address, and the same limit, as the free-name lookups; nothing else is returned.
+            ip, now = self.client(), time.time()
+            with lock:
+                name_checks[:] = [(t, i) for t, i in name_checks if now - t < 3600]
+                if sum(1 for _, i in name_checks if i == ip) >= 60:
+                    return self.send(429, {'error': 'too many lookups; try again later'})
+                name_checks.append((now, ip))
+            return self.send(200, {'ip': ip})
+        m = re.fullmatch(r'/_join/name/([a-z0-9-]{1,40})', u.path)
+        if m:
+            name, ip, now = m.group(1), self.client(), time.time()
+            with lock:
+                name_checks[:] = [(t, i) for t, i in name_checks if now - t < 3600]
+                if sum(1 for _, i in name_checks if i == ip) >= 60:
+                    return self.send(429, {'error': 'too many lookups; try again later'})
+                name_checks.append((now, ip))
+            ok = bool(FREE_NAME.fullmatch(name)) and not name_taken(name)
+            return self.send(200, {'available': ok, 'host': free_host(name)})
+        if self.path == '/_join/export':
+            # Accepted requests, each with the owner's click as Discord signed it: the hub checks that signature itself,
+            # so this can be public, and a broken backup can't add mirrors by itself
+            out = {rid: {k: rq[k] for k in rq if k not in ('message_id', 'tunnel_token', 'status_key_hash')}
+                   for rid, rq in load_store().items()
+                   if rq['status'] == 'accepted' and rq.get('proof')}
+            return self.send(200, out)
+        m = re.fullmatch(r'/_join/status/([A-Za-z0-9_-]{6,40})', u.path)
+        rq = load_store().get(m.group(1)) if m else None
+        if not rq:
+            return self.send(404, {'error': 'not found'})
+        msg = {'pending': 'Waiting for the network owner.', 'accepted': 'Accepted.', 'removed': 'Taken off the list.',
+               'denied': 'The network owner declined it.'}[rq['status']]
+        if rq['status'] == 'accepted' and rq.get('free'):
+            msg = 'Accepted. Your address is live.' if rq.get('live') else 'Accepted: setting up your address.'
+        out = {'status': rq['status'], 'message': msg, 'xda_verified': bool(rq.get('xda_verified'))}
+        key = urllib.parse.parse_qs(u.query).get('key', [''])[0]
+        if (rq['status'] == 'accepted' and rq.get('tunnel_token') and rq.get('status_key_hash')
+                and hmac.compare_digest(hashlib.sha256(key.encode()).hexdigest(), rq['status_key_hash'])):
+            out['tunnel_token'] = rq['tunnel_token']        # only the install that asked knows the key
+        self.send(200, out)
+
+    def do_POST(self):
+        raw = self.body()
+        if self.path == '/_join/interactions':
+            try:
+                settings()
+            except (OSError, ValueError):
+                return self.send(503, {'error': 'not set up yet'})
+            try:
+                Ed25519PublicKey.from_public_bytes(bytes.fromhex(settings()['public_key'])).verify(
+                    bytes.fromhex(self.headers.get('X-Signature-Ed25519', '')),
+                    self.headers.get('X-Signature-Timestamp', '').encode() + raw)
+                if abs(time.time() - int(self.headers.get('X-Signature-Timestamp', '0'))) > 300:
+                    raise InvalidSignature
+            except (ValueError, InvalidSignature):
+                return self.send(401, {'error': 'bad signature'})
+            proof = {'body': raw.decode(), 'sig': self.headers['X-Signature-Ed25519'],
+                     'ts': self.headers['X-Signature-Timestamp']}
+            return self.send(200, interaction(json.loads(raw), proof))
+        if self.path != '/_join/request':
+            return self.send(404, {'error': 'not found'})
+        ip = self.client()
+        try:
+            self.send(200, new_request(json.loads(raw or b'{}'), ip))
+        except PermissionError as e:
+            self.send(429, {'status': 'error', 'error': str(e)})
+        except (ValueError, KeyError, TypeError) as e:
+            self.send(400, {'status': 'error', 'error': str(e)})
+        except Exception as e:
+            log('join request failed:', type(e).__name__, e)
+            self.send(502, {'status': 'error', 'error': "Couldn't check the mirror or reach Discord; it will try again."})
+
+
+def import_one(cfg, pub, rid, rq):
+    """One request from the backup: check it was really accepted by the owner, then add it. Quietly skips bad ones."""
+    if rid in load_store():
+        return
+    p = rq.get('proof') or {}
+    try:
+        pub.verify(bytes.fromhex(p['sig']), p['ts'].encode() + p['body'].encode())
+    except (KeyError, ValueError, InvalidSignature):
+        log('backup sent an accept without a valid Discord signature:', rid)
+        return
+    click = json.loads(p['body'])
+    user = (click.get('member') or {}).get('user') or click.get('user') or {}
+    parts = (click.get('data') or {}).get('custom_id', '').split(':')
+    if user.get('id') != cfg['owner_id'] or len(parts) != 3 or parts[2] != rid or parts[1] not in ('ok', 'xda'):
+        log('backup sent an accept that was not the owner accepting this request:', rid)
+        return
+    host = urllib.parse.urlsplit(rq.get('origin', '')).hostname or ''
+    if (rq.get('origin') != f'https://{host}' or not HOSTNAME.match(host)
+            or not all(safe_text(rq.get(k, '')) for k in ('label', 'description', 'xda_name'))
+            or not all(isinstance(v, (int, float)) and math.isfinite(v)
+                       for v in ((rq.get('check') or {}).get(k) for k in ('mbps', 'gb')))
+            or (rq.get('free') and not (isinstance(rq['free'], str) and FREE_NAME.fullmatch(rq['free'])
+                                        and rq['origin'] == f"https://{free_host(rq['free'])}"))
+            or (parts[1] == 'xda' and not rq.get('xda_url'))):
+        log('backup sent a request that does not look right:', rid)
+        return
+    # The click is signed together with the message the owner clicked on: the request must be exactly what
+    # that message showed, so a backup can't put a different address behind a real Accept
+    try:
+        shown = describe(rq)
+    except (KeyError, TypeError):
+        shown = None
+    if shown != (click.get('message') or {}).get('content'):
+        log('backup sent a request that differs from what the owner accepted:', rid)
+        return
+    with lock:
+        if not rq.get('free'):
+            add_to_list(rq, parts[1] == 'xda')
+        store = load_store()
+        store[rid] = rq | {'status': 'accepted', 'xda_verified': parts[1] == 'xda', 'imported': int(time.time())}
+        save_store(store)
+    if rq.get('free') and FREE_NAME.fullmatch(rq['free']):
+        threading.Thread(target=setup_free_safe, args=(rid,), daemon=True).start()
+    log('added from the backup:', rid, rq['origin'])
+
+
+def import_from_backup():
+    """Hub only: every 10 minutes, add the mirrors the owner accepted on the backup while this was down."""
+    while True:
+        time.sleep(600)
+        try:
+            cfg = settings()
+            if cfg.get('role', 'hub') != 'hub' or not cfg.get('peer'):
+                continue
+            r, raw = get(cfg['peer'].rstrip('/') + '/_join/export', 16 << 20)
+            pub = Ed25519PublicKey.from_public_bytes(bytes.fromhex(cfg['public_key']))
+            for rid, rq in json.loads(raw).items():
+                try:
+                    import_one(cfg, pub, rid, rq)
+                except Exception as e:      # one bad request must not stop the rest
+                    log('import of', rid, 'failed:', type(e).__name__, e)
+        except Exception as e:
+            log('import from backup failed:', type(e).__name__, e)
+
+
+if __name__ == '__main__':
+    threading.Thread(target=import_from_backup, daemon=True).start()
+    if settings().get('role', 'hub') == 'hub':
+        # Free addresses accepted before a restart and not up yet: keep waiting for them
+        for rid, rq in load_store().items():
+            if rq.get('status') == 'accepted' and rq.get('free') and rq.get('tunnel_id') and not rq.get('live'):
+                threading.Thread(target=wait_live, args=(rid,), daemon=True).start()
+    log('h-vault-join on 127.0.0.1:%d' % PORT)
+    http.server.ThreadingHTTPServer(('127.0.0.1', PORT), Handler).serve_forever()

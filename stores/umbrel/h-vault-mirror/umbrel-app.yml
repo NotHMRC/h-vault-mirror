@@ -13,13 +13,13 @@ description: >-
   the network's signed list, and swaps files over time as other mirrors fill the gaps. To share them publicly, pick
   a free address: no domain, ports or router changes needed.
 developer: NotHMRC
-website: https://codeberg.org/NotHMRC/h-vault-mirror
-repo: https://codeberg.org/NotHMRC/h-vault-mirror
-support: https://codeberg.org/NotHMRC/h-vault-mirror/issues
+website: https://github.com/NotHMRC/h-vault-mirror
+repo: https://github.com/NotHMRC/h-vault-mirror
+support: https://github.com/NotHMRC/h-vault-mirror/issues
 port: 8450
 path: /_setup/
 gallery: []
 dependencies: []
 releaseNotes: ""
 submitter: NotHMRC
-submission: https://codeberg.org/NotHMRC/h-vault-mirror
+submission: https://github.com/NotHMRC/h-vault-mirror

@@ -6,8 +6,8 @@
   <Network>host</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Support>https://codeberg.org/NotHMRC/h-vault-mirror/issues</Support>
-  <Project>https://codeberg.org/NotHMRC/h-vault-mirror</Project>
+  <Support>https://github.com/NotHMRC/h-vault-mirror/issues</Support>
+  <Project>https://github.com/NotHMRC/h-vault-mirror</Project>
   <Overview>Runs a mirror for H-VAULT, the archive of HTC's developer files (kernel sources, bootloader tools, RUUs). You pick how much space to give it; it downloads what the network is missing near you and checks every file. Pick the free address to share it publicly without opening ports (Unraid already uses 80 and 443).</Overview>
   <Category>Network:Other Tools:</Category>
   <WebUI>http://[IP]:[PORT:8450]/_setup/</WebUI>

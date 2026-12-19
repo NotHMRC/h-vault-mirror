@@ -10,7 +10,7 @@
   "description": "Runs a mirror for H-VAULT, the archive of HTC's developer files. You pick how much space to give it; it downloads what the network is missing near you and checks every file.",
   "tipi_version": 1,
   "version": "0.1.0",
-  "source": "https://codeberg.org/NotHMRC/h-vault-mirror",
+  "source": "https://github.com/NotHMRC/h-vault-mirror",
   "exposable": false,
   "no_gui": false,
   "supported_architectures": ["arm64", "amd64"],

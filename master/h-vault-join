@@ -40,7 +40,7 @@ CONFIG = os.path.expanduser('~/.config/h-vault')
 MIRRORS = os.path.join(CONFIG, 'mirrors.txt')
 STORE = os.path.expanduser('~/.local/share/h-vault/join-requests.json')
 STATIC = os.environ.get('H_VAULT_STATIC', '/srv/h-vault-static')
-UA = 'h-vault-join (+https://codeberg.org/NotHMRC/h-vault-mirror)'
+UA = 'h-vault-join (+https://github.com/NotHMRC/h-vault-mirror)'
 HOSTNAME = re.compile(r'^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$')
 SAFE_TEXT = re.compile(r'^[^|\r\n<>{}\[\]]*$')
 FREE_NAME = re.compile(r'^[a-z0-9](?:[a-z0-9-]{1,28}[a-z0-9])$')
@@ -230,7 +230,7 @@ def discord(method, path, body=None):
     req = urllib.request.Request('https://discord.com/api/v10' + path, method=method,
                                  data=None if body is None else json.dumps(body).encode(),
                                  headers={'Authorization': f'Bot {token}', 'Content-Type': 'application/json',
-                                          'User-Agent': 'DiscordBot (https://codeberg.org/NotHMRC/h-vault-mirror, 1)'})
+                                          'User-Agent': 'DiscordBot (https://github.com/NotHMRC/h-vault-mirror, 1)'})
     with urllib.request.urlopen(req, timeout=20) as r:
         return json.loads(r.read() or b'{}')
 

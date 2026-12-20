@@ -2,6 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const GB = 1e9;
 const gb = (n) => (n / GB).toFixed(n < 10 * GB ? 1 : 0) + ' GB';
+const htcOpen = Date.now() < Date.UTC(2027, 0);      // until then source files come from HTC first (see hvm.py)
 let info = null;
 let drives = [];          // from /api/drives: {path, label, default, free_gb, total_gb, current}
 
@@ -292,7 +293,7 @@ function showQuick() {
   const r = recommended();
   $('quickgo').disabled = !drives.length;
   $('qerr').textContent = drives.length ? '' : NO_DRIVES;
-  const rows = [['Keep', r.label], ['Keep files on', driveText(mostFree())], ['Download from', 'The fastest mirror (speed test)'], ['Front page', "The network's page"]];
+  const rows = [['Keep', r.label], ['Keep files on', driveText(mostFree())], ['Download from', htcOpen ? 'HTC while its site is up, then the fastest mirror' : 'The fastest mirror (speed test)'], ['Front page', "The network's page"]];
   $('quicklist').replaceChildren(...rows.flatMap(([k, v]) => {
     const dt = document.createElement('dt'), dd = document.createElement('dd');
     dt.textContent = k;
@@ -341,6 +342,7 @@ function showSetup() {
   $('cap').max = max;
   $('cap').value = Math.min(100, max, Math.max(5, Math.floor(driveFree(chosenDrive()) / GB / 5) * 5 - 5));
   const sel = $('source');
+  $('htc-note').hidden = !htcOpen;
   sel.length = 1;
   for (const m of info.mirrors) sel.add(new Option(m.label, m.origin));
   const s = info.setup || {};

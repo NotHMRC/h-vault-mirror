@@ -808,7 +808,33 @@ def sources_for(setup, bundle):
     return order + [hub]
 
 
+# Until HTC closes the site (31 December 2026), source files come straight from HTC, which spares the mirrors; they are
+# the fallback. HTC's server only sends a file to a visitor coming from its downloads page. Files are checked against the
+# network's signed SHA-256 wherever they come from.
+HTC = 'https:/'                         # + '/dl4.htc.com/...'
+HTC_REFERER = 'https://www.htcdev.com/devcenter/downloads'
+HTC_CLOSES = 1798761600                 # 2027-01-01 00:00 UTC
+HTC_GIVE_UP = 3                         # failures in a row before leaving HTC alone for the rest of this sync
+htc_failures = 0
+
+
+def from_htc(path):
+    return is_source(path) and time.time() < HTC_CLOSES and htc_failures < HTC_GIVE_UP
+
+
 def download(path, meta, sources):
+    global htc_failures
+    if from_htc(path):
+        if download_from(path, meta, [HTC]):
+            htc_failures = 0
+            return True
+        htc_failures += 1
+        if htc_failures == HTC_GIVE_UP:
+            log("HTC's server isn't answering properly: using the mirrors until the next sync")
+    return download_from(path, meta, sources)
+
+
+def download_from(path, meta, sources):
     size, mtime, sha = meta
     dest = local_path(path)
     part = os.path.join(INCOMING, path + '.part')
@@ -819,6 +845,8 @@ def download(path, meta, sources):
             os.remove(part)                  # complete or too big, but it failed the checks last time
             have = 0
         headers = {'User-Agent': UA}
+        if origin == HTC:
+            headers['Referer'] = HTC_REFERER
         if have:
             headers['Range'] = f'bytes={have}-'
         url = origin + '/' + urllib.parse.quote(path)
@@ -841,12 +869,12 @@ def download(path, meta, sources):
                             raise TimeoutError('too slow')      # a trickle would hold the sync for days
         except (urllib.error.URLError, OSError, ValueError) as e:
             if getattr(e, 'code', None) not in (404, 410):
-                log('download error', path, 'from', origin, str(e)[:100])
+                log('download error', path, 'from', 'HTC' if origin == HTC else origin, str(e)[:100])
             continue
         if os.path.getsize(part) != size:
             continue
         if sha256_file(part) != sha:
-            log('SHA-256 mismatch, discarded:', path, 'from', origin)
+            log('SHA-256 mismatch, discarded:', path, 'from', 'HTC' if origin == HTC else origin)
             os.remove(part)
             continue
         os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -945,6 +973,8 @@ class Restart(Exception):
 
 
 def sync_once():
+    global htc_failures
+    htc_failures = 0
     st = load_state()
     setup = st['setup']
     bundle = current_bundle() or update_network()

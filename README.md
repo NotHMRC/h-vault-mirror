@@ -98,6 +98,8 @@ button: Auto, half the free space of the roomiest drive, public with a free addr
 3. **The page at the top.** The network's own page (kept up to date for you), or your own, written in a visual
    editor, HTML or Markdown.
 4. **Where to download from.** A mirror you pick, or automatic: it runs a speed test and uses the fastest.
+   Until HTC closes its site (31 December 2026), kernel sources come straight from HTC's own server, and the mirrors
+   are only used for what HTC doesn't send.
 
 You can change your answers later from the same page. There are no settings files to edit.
 

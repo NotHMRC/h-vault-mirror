@@ -29,9 +29,10 @@ ask "Remove h-vault-mirror from this computer? [y/N]" n
 case "$reply" in [Yy]*) ;; *) echo "Nothing removed."; exit 0 ;; esac
 
 $SUDO systemctl disable --now "$NAME" >/dev/null 2>&1 || true
-$SUDO systemctl disable --now "$NAME-drives.timer" "$NAME-apply.path" >/dev/null 2>&1 || true
+$SUDO systemctl disable --now "$NAME-update.timer" "$NAME-drives.timer" "$NAME-apply.path" >/dev/null 2>&1 || true
 $SUDO rm -f "/etc/systemd/system/$NAME.service" "/etc/systemd/system/$NAME-drives.service" "/etc/systemd/system/$NAME-drives.timer" \
-	"/etc/systemd/system/$NAME-apply.service" "/etc/systemd/system/$NAME-apply.path"
+	"/etc/systemd/system/$NAME-apply.service" "/etc/systemd/system/$NAME-apply.path" \
+	"/etc/systemd/system/$NAME-update.service" "/etc/systemd/system/$NAME-update.timer"
 $SUDO rm -rf /usr/local/lib/h-vault-mirror
 $SUDO systemctl daemon-reload
 $SUDO podman rm -f "$NAME" >/dev/null 2>&1 || true

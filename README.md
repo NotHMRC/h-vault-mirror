@@ -51,7 +51,17 @@ systemd) lists the drives and does the move. Changing drive restarts the mirror 
 is opened from a network that isn't a private one, `HVM_LAN=192.0.2.0/24` (comma-separated) at install time always
 trusts those networks.
 
-Run the same command again to update. Your downloads are kept.
+**Updates.** The installer asks whether to install new versions automatically (recommended, and the default). It looks for
+a new release every hour, and if the new version doesn't start properly it puts the old one back. To update by hand, run
+the same command again. Your downloads are kept either way.
+
+To turn automatic updates off or on later, run the installer again with `HVM_AUTO_UPDATE=0` or `HVM_AUTO_UPDATE=1`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/NotHMRC/h-vault-mirror/main/install.sh | HVM_AUTO_UPDATE=0 sh
+```
+
+To look for one now: `sudo systemctl start h-vault-mirror-update`. What it did: `journalctl -u h-vault-mirror-update`.
 
 ### Home servers and NAS boxes
 

@@ -18,7 +18,7 @@ REPO_TARBALL="https://github.com/NotHMRC/h-vault-mirror/archive/refs/heads/main.
 APP_DIR=/opt/h-vault-mirror
 NAME=h-vault-mirror
 IMAGE=localhost/h-vault-mirror
-PUBLISHED=ghcr.io/nothmrc/h-vault-mirror:latest
+PUBLISHED=ghcr.io/nothmrc/h-vault-mirror
 PORT=8450
 
 say() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
@@ -61,6 +61,7 @@ say "Using $(podman --version)"
 case "${HVM_BIND:-}" in *[!0-9a-fA-F.:]*) die "HVM_BIND must be an IP address" ;; esac
 case "${HVM_LAN:-}" in *[!0-9a-fA-F.:/,]*) die "HVM_LAN must be comma-separated networks like 192.168.1.0/24" ;; esac
 STORE=""
+AUTO_UPDATE=""
 if [ -f "$APP_DIR/install.env" ]; then
 	# An HVM_BIND or HVM_LAN given now wins; otherwise keep the one saved by the first install
 	bind_now="${HVM_BIND:-}"
@@ -92,6 +93,20 @@ if command -v ss >/dev/null && ! $SUDO podman container exists "$NAME" 2>/dev/nu
 		say "Port $old is in use here, so the setup page will use port $PORT"
 	fi
 fi
+# ---- automatic updates ----
+# HVM_AUTO_UPDATE=1 or 0 decides without asking. Otherwise the answer from last time, or ask. Off for a container built
+# here (HVM_BUILD), or the first update would swap it for the published one.
+case "${HVM_AUTO_UPDATE:-}" in
+	1) AUTO_UPDATE=yes ;;
+	0) AUTO_UPDATE=no ;;
+	'')
+		if [ -n "${HVM_BUILD:-}" ]; then AUTO_UPDATE=no
+		elif [ -z "$AUTO_UPDATE" ]; then
+			ask "Install new versions automatically (recommended)? It checks every hour. [Y/n]" y
+			case "$reply" in [Nn]*) AUTO_UPDATE=no ;; *) AUTO_UPDATE=yes ;; esac
+		fi ;;
+	*) die "HVM_AUTO_UPDATE must be 1 or 0" ;;
+esac
 $SUDO mkdir -p "$DATA_DIR" "$APP_DIR"
 free=$(df -Pk "$DATA_DIR" | awk 'NR==2 {printf "%.0f", $4/1048576}')
 say "Free space in $DATA_DIR: ${free} GB (you pick the drive and how much to download on the setup page)"
@@ -110,15 +125,24 @@ fi
 $SUDO rm -rf "$APP_DIR/src"
 $SUDO cp -r "$tmp/src" "$APP_DIR/src"
 # The ready-made image is quickest (a Pi Zero takes a while to build it); build it here if that's not possible
-if [ -z "${HVM_BUILD:-}" ] && $SUDO podman pull -q "$PUBLISHED" >/dev/null 2>&1; then
+tag=""
+if [ -z "${HVM_BUILD:-}" ]; then
+	for t in stable latest; do              # the newest release; failing that, the newest build
+		if $SUDO podman pull -q "$PUBLISHED:$t" >/dev/null 2>&1; then tag=$t; break; fi
+	done
+fi
+if [ -n "$tag" ]; then
 	say "Downloaded the ready-made container"
-	$SUDO podman tag "$PUBLISHED" "$IMAGE"
+	$SUDO podman tag "$PUBLISHED:$tag" "$IMAGE"
 else
 	say "Building the container (a few minutes; up to half an hour on a Pi Zero)"
 	$SUDO podman build -q -t "$IMAGE" "$APP_DIR/src" >/dev/null
 fi
 
 # ---- run it ----
+$SUDO systemctl disable --now "$NAME-update.timer" >/dev/null 2>&1 || true
+$SUDO systemctl stop "$NAME-update.service" 2>/dev/null || true
+$SUDO rm -f "$APP_DIR/update-failed"
 $SUDO systemctl stop "$NAME" 2>/dev/null || true
 $SUDO podman rm -f "$NAME" >/dev/null 2>&1 || true
 # The container only ever gets /data, plus /store (one drive's own h-vault-mirror folder) if a drive other than the main
@@ -142,6 +166,7 @@ PORT='$PORT'
 HVM_BIND='${HVM_BIND:-}'
 HVM_LAN='${HVM_LAN:-}'
 STORE='${STORE:-}'
+AUTO_UPDATE='$AUTO_UPDATE'
 EOF
 $SUDO sh "$HELPER_DIR/host.sh" create
 $SUDO tee /etc/systemd/system/$NAME.service >/dev/null <<EOF
@@ -198,7 +223,34 @@ PathExists=$DATA_DIR/run/storage-request
 [Install]
 WantedBy=multi-user.target
 EOF
+$SUDO tee /etc/systemd/system/$NAME-update.service >/dev/null <<EOF
+[Unit]
+Description=h-vault-mirror: install the newest release
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=infinity
+ExecStart=/bin/sh $HELPER_DIR/host.sh update
+EOF
+$SUDO tee /etc/systemd/system/$NAME-update.timer >/dev/null <<EOF
+[Unit]
+Description=h-vault-mirror: look for a new release every hour
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=50min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
 $SUDO systemctl daemon-reload
+if [ "$AUTO_UPDATE" = yes ]; then
+	$SUDO systemctl enable --now "$NAME-update.timer" >/dev/null 2>&1
+	say "Automatic updates are on. To turn them off, run this again with HVM_AUTO_UPDATE=0"
+fi
 $SUDO systemctl enable --now "$NAME-drives.timer" "$NAME-apply.path" >/dev/null 2>&1
 $SUDO systemctl start "$NAME-drives.service" || true
 $SUDO systemctl enable --now "$NAME" >/dev/null 2>&1

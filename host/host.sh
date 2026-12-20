@@ -4,6 +4,7 @@
 #   host.sh drives   list the drives the mirror may use, into $DATA_DIR/run/drives.json (a timer runs this every minute)
 #   host.sh apply    move the files to the drive asked for in $DATA_DIR/run/storage-request, then recreate the container
 #   host.sh create   (re)create the container from /opt/h-vault-mirror/install.env (install.sh and apply use this)
+#   host.sh update   install the newest release of the container, or put the old one back if it doesn't work (hourly timer)
 # Why a helper at all: the container is root, so any partition mounted into it is fully exposed. Here the host decides
 # which drives exist and checks every request again, whatever the app (or anyone who got into it) asks for.
 set -eu
@@ -14,6 +15,10 @@ ENV_FILE="${HVM_ENV:-/opt/h-vault-mirror/install.env}"
 NAME="${NAME:-h-vault-mirror}"
 IMAGE="${IMAGE:-localhost/h-vault-mirror}"
 RUN="$DATA_DIR/run"
+RELEASE="${RELEASE:-ghcr.io/nothmrc/h-vault-mirror:stable}"
+LOCK="${LOCK:-/run/h-vault-mirror.lock}"
+# Goes up when a new container needs a newer copy of this file. The image says which one it needs (label hvm.helper).
+HELPER=1
 SUBDIR=h-vault-mirror
 
 # Writes stdin to $1 atomically (a half-written file is never seen)
@@ -123,6 +128,7 @@ nonempty() { [ -d "$1" ] && [ -n "$(ls -A "$1" 2>/dev/null)" ]; }
 cmd_apply() {
 	REQ="$RUN/storage-request"
 	[ -f "$REQ" ] || exit 0
+	lock || true                            # waits for an update to finish
 	trap 'rm -f "$REQ"' EXIT
 	id=$(json_field id)
 	case "$id" in ''|*[!A-Za-z0-9_-]*) exit 0 ;; esac
@@ -173,13 +179,88 @@ cmd_apply() {
 # Rewrites install.env with the current values (atomically); STORE is the only one that changes here
 save_store() {
 	{
-		printf "DATA_DIR='%s'\nPORT='%s'\nHVM_BIND='%s'\nHVM_LAN='%s'\nSTORE='%s'\n" "$DATA_DIR" "$PORT" "${HVM_BIND:-}" "${HVM_LAN:-}" "${STORE:-}"
+		printf "DATA_DIR='%s'\nPORT='%s'\nHVM_BIND='%s'\nHVM_LAN='%s'\nSTORE='%s'\nAUTO_UPDATE='%s'\n" \
+			"$DATA_DIR" "$PORT" "${HVM_BIND:-}" "${HVM_LAN:-}" "${STORE:-}" "${AUTO_UPDATE:-no}"
 	} | put "$ENV_FILE"
+}
+
+# ---- updates ----
+# One at a time: a drive change and an update both replace the container. lock waits; "lock -n" gives up if it's taken.
+lock() {
+	command -v flock >/dev/null 2>&1 || return 0
+	exec 9>"$LOCK"
+	flock "$@" 9
+}
+
+image_id() { podman image inspect -f '{{.Id}}' "$1" 2>/dev/null; }
+image_time() { podman image inspect -f '{{.Created.Unix}}' "$1" 2>/dev/null; }
+
+# Swaps the container for one made from $IMAGE. Call it with 9>&-: anything left running would keep hold of the lock
+recreate() {
+	systemctl stop "$NAME" || true
+	podman rm -f "$NAME" >/dev/null 2>&1 || true
+	cmd_create && systemctl start "$NAME"
+}
+
+# Does the mirror answer? Up to 3 minutes, as a Pi Zero starts slowly. Two good answers in a row, 5 seconds apart, so one
+# that starts and then crashes doesn't count.
+healthy() {
+	host="${HVM_BIND:-127.0.0.1}"
+	case "$host" in *:*) host="[$host]" ;; esac
+	good=0 tries=0
+	while [ "$tries" -lt "${HEALTH_TRIES:-36}" ]; do
+		tries=$((tries + 1))
+		sleep "${HEALTH_WAIT:-5}"
+		code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "http://$host:$PORT/") || code=000
+		case "$code" in
+			2??|3??) good=$((good + 1)); [ "$good" -lt 2 ] || return 0 ;;
+			*) good=0 ;;
+		esac
+	done
+	return 1
+}
+
+cmd_update() {
+	lock -n || { echo "Busy (the files are being moved, or another update is running). Trying again next time."; exit 0; }
+	# shellcheck disable=SC1090
+	. "$ENV_FILE"                           # a drive change may have finished since the top of this script
+	[ ! -f "$RUN/storage-request" ] || { echo "A drive change is waiting. Trying again next time."; exit 0; }
+	podman pull -q "$RELEASE" >/dev/null || { echo "Couldn't get $RELEASE. Trying again next time."; exit 0; }
+	new=$(image_id "$RELEASE")
+	old=$(image_id "$IMAGE") || old=""
+	[ -n "$old" ] || { echo "The current container image is missing. Run the installer again." >&2; exit 1; }
+	[ "$new" != "$old" ] || { echo "Already up to date."; exit 0; }
+	if [ "$(image_time "$RELEASE")" -lt "$(image_time "$IMAGE")" ]; then
+		echo "The one here is newer than the latest release. Nothing to do."; exit 0
+	fi
+	failed="$(dirname "$ENV_FILE")/update-failed"
+	if [ "$(cat "$failed" 2>/dev/null)" = "$new" ]; then
+		echo "The latest release didn't work here last time. Waiting for the next one."; exit 0
+	fi
+	needs=$(podman image inspect -f '{{index .Labels "hvm.helper"}}' "$RELEASE" 2>/dev/null) || needs=""
+	case "$needs" in ''|*[!0-9]*) needs=1 ;; esac
+	if [ "$needs" -gt "$HELPER" ]; then
+		echo "This release also changes the part outside the container. Run the installer again to get it." >&2; exit 1
+	fi
+	echo "Updating"
+	podman tag "$RELEASE" "$IMAGE"
+	if recreate 9>&- && healthy; then
+		rm -f "$failed"
+		podman rmi "$old" >/dev/null 2>&1 || true
+		echo "Updated."
+		exit 0
+	fi
+	echo "The new version didn't start properly. Putting the old one back." >&2
+	printf '%s\n' "$new" | put "$failed"
+	podman tag "$old" "$IMAGE"
+	recreate 9>&-
+	exit 1
 }
 
 case "${1:-}" in
 	drives) cmd_drives ;;
 	apply) cmd_apply ;;
 	create) cmd_create ;;
-	*) echo "usage: host.sh drives|apply|create" >&2; exit 2 ;;
+	update) cmd_update ;;
+	*) echo "usage: host.sh drives|apply|create|update" >&2; exit 2 ;;
 esac

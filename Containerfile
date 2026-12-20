@@ -14,6 +14,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 COPY app /app
 ENV HVM_DATA=/data PYTHONUNBUFFERED=1
 VOLUME /data
+# Which host/host.sh this needs (its HELPER number): automatic updates stop and say so on a box with an older one
+LABEL hvm.helper=1
 # 8450 = this network (setup page + mirror); 80/443 = the public domain, if the owner picks one
 EXPOSE 8450 80 443
 ENTRYPOINT ["python3", "-I", "/app/hvm.py"]
